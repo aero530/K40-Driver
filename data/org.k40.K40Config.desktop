@@ -6,6 +6,6 @@ Comment=Set up the keys and dials of the Huion Keydial Remote K40
 Exec=k40-config
 Icon=org.k40.K40Config
 Terminal=false
-Categories=Qt;KDE;Settings;HardwareSettings;
+Categories=Settings;HardwareSettings;
 Keywords=huion;keydial;k40;macro;shortcut;dial;
 StartupNotify=true

@@ -40,9 +40,9 @@ From a clone of this repository:
 sudo dnf install git rpm-build rpmdevtools
 sudo dnf builddep packaging/k40-driver.spec
 rpmdev-setuptree
-git archive --prefix=k40-driver-0.1.1/ -o ~/rpmbuild/SOURCES/k40-driver-0.1.1.tar.gz HEAD
+git archive --prefix=k40-driver-0.2.0/ -o ~/rpmbuild/SOURCES/k40-driver-0.2.0.tar.gz HEAD
 rpmbuild -bb packaging/k40-driver.spec
-sudo dnf install ~/rpmbuild/RPMS/$(uname -m)/k40-driver-0.1.1-*.rpm
+sudo dnf install ~/rpmbuild/RPMS/$(uname -m)/k40-driver-0.2.0-*.rpm
 ```
 
 The build downloads Rust crates, so it needs network access. `git archive` packages the last
@@ -53,10 +53,10 @@ To remove it: `sudo dnf remove k40-driver`.
 ### By hand
 
 ```sh
-sudo dnf install rust cargo gcc gcc-c++ clang lld qt6-qtbase-devel qt6-qtdeclarative-devel
-sudo dnf install bluez kf6-qqc2-desktop-style    # Bluetooth, and the Plasma look
+sudo dnf install rust cargo gcc pkgconf systemd-devel dbus-devel
+sudo dnf install bluez    # for Bluetooth
 
-RUSTFLAGS="-Clinker=clang -Clink-arg=-fuse-ld=lld" cargo build --release --locked
+cargo build --release --locked
 
 sudo install -Dm755 -t /usr/local/bin target/release/{k40d,k40ctl,k40-config}
 sudo install -Dm644 -t /etc/udev/rules.d data/70-k40.rules

@@ -39,7 +39,7 @@ pub struct Key {
     pub action: Action,
 }
 
-/// Also the form exchanged with QML, as `{"kind": "key", "combo": "ctrl+z"}`.
+/// Also the form exchanged with the GUI, as `{"kind": "key", "combo": "ctrl+z"}`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Action {

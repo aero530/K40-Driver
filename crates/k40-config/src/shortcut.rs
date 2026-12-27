@@ -1,12 +1,9 @@
 //! Recording shortcuts from key events.
 //!
 //! Bindings name key positions on a US keyboard and the desktop's layout is applied to what
-//! the daemon types. So the recorder looks at which key was pressed, not at its character.
+//! the daemon types. So what gets recorded is the position of a key, not its character.
 
 use k40d::keys;
-
-/// XKB keycodes, which both Wayland and X11 report, are evdev codes plus this.
-const XKB_OFFSET: u32 = 8;
 
 /// One name per key, in the order shown to the user. Modifiers come first.
 pub const KEY_NAMES: &[&str] = &[
@@ -34,14 +31,40 @@ pub fn media_names() -> Vec<String> {
     keys::media_names().split(", ").map(str::to_owned).collect()
 }
 
-/// Position in [`KEY_NAMES`], or the media key with that code.
-fn find(xkb: u32) -> Option<(usize, String)> {
-    let code = u16::try_from(xkb.checked_sub(XKB_OFFSET)?).ok()?;
-    let known = KEY_NAMES.iter().position(|n| keys::key_code(n) == Some(code));
-    known.map(|i| (i, KEY_NAMES[i].to_owned())).or_else(|| {
-        let name = media_names().into_iter().find(|n| keys::media_code(n) == Some(code))?;
-        Some((KEY_NAMES.len(), name))
-    })
+/// Position in [`KEY_NAMES`], where media keys count as coming last.
+fn find(name: &str) -> Option<usize> {
+    KEY_NAMES
+        .iter()
+        .position(|n| *n == name)
+        .or_else(|| keys::media_code(name).map(|_| KEY_NAMES.len()))
+}
+
+/// The keys of a combination, without empty ones as in an unfinished "ctrl+".
+fn parts(combo: &str) -> impl Iterator<Item = &str> {
+    combo.split('+').map(str::trim).filter(|p| !p.is_empty())
+}
+
+pub fn contains(combo: &str, key: &str) -> bool {
+    parts(combo).any(|p| p.eq_ignore_ascii_case(key))
+}
+
+/// `combo` with one of the first four modifiers added or removed. These come first and in a
+/// fixed order, then whatever else there was.
+pub fn set_modifier(combo: &str, modifier: &str, on: bool) -> String {
+    let order = &KEY_NAMES[..4];
+    let held = |m: &str| if m == modifier { on } else { contains(combo, m) };
+    let mut names: Vec<&str> = order.iter().copied().filter(|m| held(m)).collect();
+    names.extend(parts(combo).filter(|p| !order.iter().any(|m| p.eq_ignore_ascii_case(m))));
+    names.join("+")
+}
+
+/// `combo` with `key` at the end, unless it is there already.
+pub fn add_key(combo: &str, key: &str) -> String {
+    let mut names: Vec<&str> = parts(combo).collect();
+    if !contains(combo, key) {
+        names.push(key);
+    }
+    names.join("+")
 }
 
 /// Collects modifiers until another key completes the shortcut, or until the modifiers are
@@ -49,6 +72,8 @@ fn find(xkb: u32) -> Option<(usize, String)> {
 #[derive(Debug, Default)]
 pub struct Recorder {
     modifiers: Vec<usize>,
+    /// A key went down that will only be known once it is released.
+    unknown_press: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,34 +84,45 @@ pub enum Recorded {
 }
 
 impl Recorder {
-    /// `xkb` is the native scan code of the key event. Unknown keys change nothing.
-    pub fn press(&mut self, xkb: u32) -> Recorded {
-        match find(xkb) {
-            Some((i, _)) if i < MODIFIER_COUNT => {
+    /// `key` is a name as in a config file. Unknown keys change nothing.
+    pub fn press(&mut self, key: &str) -> Recorded {
+        match find(key) {
+            Some(i) if i < MODIFIER_COUNT => {
                 if !self.modifiers.contains(&i) {
                     self.modifiers.push(i);
                     self.modifiers.sort_unstable();
                 }
-                Recorded::Partial(self.text(None))
+                self.partial()
             }
-            Some((_, name)) => {
-                let text = self.text(Some(&name));
-                self.modifiers.clear();
-                Recorded::Done(text)
-            }
-            None => Recorded::Partial(self.text(None)),
+            Some(_) => self.done(Some(key)),
+            None => self.partial(),
         }
     }
 
-    pub fn release(&mut self, xkb: u32) -> Recorded {
-        match find(xkb) {
-            Some((i, _)) if self.modifiers.contains(&i) => {
-                let text = self.text(None);
-                self.modifiers.clear();
-                Recorded::Done(text)
-            }
-            _ => Recorded::Partial(self.text(None)),
+    /// Some key was pressed but the toolkit does not tell which: it reports Ctrl+C as "copy".
+    /// Its release completes the shortcut, even if the modifiers are released first.
+    pub fn press_unknown(&mut self) {
+        self.unknown_press = true;
+    }
+
+    pub fn release(&mut self, key: &str) -> Recorded {
+        match find(key) {
+            Some(i) if self.modifiers.contains(&i) && !self.unknown_press => self.done(None),
+            Some(i) if i < MODIFIER_COUNT => self.partial(),
+            // Its press was not reported at all, which happens to Ctrl+V with nothing to paste.
+            Some(_) if !self.modifiers.is_empty() => self.done(Some(key)),
+            _ => self.partial(),
         }
+    }
+
+    fn done(&mut self, last: Option<&str>) -> Recorded {
+        let text = self.text(last);
+        *self = Recorder::default();
+        Recorded::Done(text)
+    }
+
+    fn partial(&self) -> Recorded {
+        Recorded::Partial(self.text(None))
     }
 
     fn text(&self, last: Option<&str>) -> String {
@@ -99,10 +135,6 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const CTRL: u32 = 29 + XKB_OFFSET;
-    const SHIFT: u32 = 42 + XKB_OFFSET;
-    const Z: u32 = 44 + XKB_OFFSET;
 
     fn done(text: &str) -> Recorded {
         Recorded::Done(text.into())
@@ -127,29 +159,59 @@ mod tests {
     #[test]
     fn modifiers_then_key() {
         let mut r = Recorder::default();
-        assert_eq!(r.press(SHIFT), partial("shift"));
-        assert_eq!(r.press(CTRL), partial("ctrl+shift"));
-        assert_eq!(r.press(Z), done("ctrl+shift+z"));
+        assert_eq!(r.press("shift"), partial("shift"));
+        assert_eq!(r.press("ctrl"), partial("ctrl+shift"));
+        assert_eq!(r.press("z"), done("ctrl+shift+z"));
         // Nothing is left over for the next recording.
-        assert_eq!(r.press(Z), done("z"));
+        assert_eq!(r.press("z"), done("z"));
     }
 
     #[test]
     fn modifiers_alone() {
         let mut r = Recorder::default();
-        r.press(CTRL);
-        r.press(SHIFT);
-        assert_eq!(r.release(CTRL), done("ctrl+shift"));
-        assert_eq!(r.release(SHIFT), partial(""));
+        r.press("ctrl");
+        r.press("shift");
+        assert_eq!(r.release("ctrl"), done("ctrl+shift"));
+        assert_eq!(r.release("shift"), partial(""));
+    }
+
+    #[test]
+    fn keys_only_known_from_their_release() {
+        let mut r = Recorder::default();
+        r.press("ctrl");
+        r.press_unknown();
+        assert_eq!(r.release("c"), done("ctrl+c"));
+
+        // Letting go of Ctrl first is no different.
+        r.press("ctrl");
+        r.press_unknown();
+        assert_eq!(r.release("ctrl"), partial("ctrl"));
+        assert_eq!(r.release("c"), done("ctrl+c"));
+
+        r.press("ctrl");
+        assert_eq!(r.release("v"), done("ctrl+v"));
     }
 
     #[test]
     fn other_keys() {
         let mut r = Recorder::default();
-        assert_eq!(r.press(13 + XKB_OFFSET), done("equal"));
-        assert_eq!(r.press(115 + XKB_OFFSET), done("volume-up"));
-        assert_eq!(r.press(0), partial(""));
-        assert_eq!(r.press(600), partial(""));
-        assert_eq!(r.release(Z), partial(""));
+        assert_eq!(r.press("equal"), done("equal"));
+        assert_eq!(r.press("volume-up"), done("volume-up"));
+        assert_eq!(r.press(""), partial(""));
+        assert_eq!(r.press("no-such-key"), partial(""));
+        assert_eq!(r.release("z"), partial(""));
+    }
+
+    #[test]
+    fn editing_combinations() {
+        assert!(contains("Ctrl + z", "ctrl"));
+        assert!(!contains("rightctrl", "ctrl"));
+        assert_eq!(set_modifier("z", "shift", true), "shift+z");
+        assert_eq!(set_modifier("shift+z", "ctrl", true), "ctrl+shift+z");
+        assert_eq!(set_modifier("z+Shift+ctrl", "ctrl", false), "shift+z");
+        assert_eq!(set_modifier("", "super", true), "super");
+        assert_eq!(set_modifier("super", "super", false), "");
+        assert_eq!(add_key("ctrl+", "z"), "ctrl+z");
+        assert_eq!(add_key("ctrl+z", "z"), "ctrl+z");
     }
 }
