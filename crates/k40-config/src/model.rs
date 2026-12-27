@@ -48,7 +48,13 @@ pub enum Action {
     Key { combo: String },
     Macro { steps: Vec<Step> },
     Mouse { button: String },
-    Scroll { direction: String, amount: i64 },
+    Scroll {
+        direction: String,
+        amount: i64,
+        /// Keys held meanwhile, as a combination; empty for none.
+        #[serde(default)]
+        with: String,
+    },
     Media { name: String },
     Group { target: Target },
     /// Something this program does not understand, kept so that saving does not destroy it.
@@ -265,6 +271,15 @@ impl Document {
         self.groups.push(Group { name, ..Group::default() });
     }
 
+    /// The two slots of a dial ("outer" or "inner"), clockwise first.
+    pub fn dial_slots(dial: &str) -> Option<(Slot, Slot)> {
+        match dial {
+            "outer" => Some((Slot::OuterCw, Slot::OuterCcw)),
+            "inner" => Some((Slot::InnerCw, Slot::InnerCcw)),
+            _ => None,
+        }
+    }
+
     pub fn remove_group(&mut self, index: usize) {
         self.groups.remove(index);
         let removed = index as i64 + 1;
@@ -342,7 +357,7 @@ impl Group {
 }
 
 impl Action {
-    fn from_value(value: Value) -> Action {
+    pub(crate) fn from_value(value: Value) -> Action {
         Action::understand(&value).unwrap_or(Action::Other { value })
     }
 
@@ -352,9 +367,13 @@ impl Action {
         }
         let table = value.as_table()?;
         let text = |key: &str| table.get(key)?.as_str().map(str::to_owned);
-        if table.contains_key("scroll") && table.contains_key("amount") && table.len() == 2 {
-            let amount = table["amount"].as_integer()?;
-            return Some(Action::Scroll { direction: text("scroll")?, amount });
+        if table.contains_key("scroll") {
+            if table.keys().any(|k| !["scroll", "amount", "with"].contains(&k.as_str())) {
+                return None;
+            }
+            let amount = table.get("amount").map_or(Some(1), Value::as_integer)?;
+            let with = table.get("with").map_or(Some(""), Value::as_str)?.to_owned();
+            return Some(Action::Scroll { direction: text("scroll")?, amount, with });
         }
         if table.len() != 1 {
             return None;
@@ -373,7 +392,6 @@ impl Action {
             // The daemon ignores case here, the drop-down lists do not.
             "mouse" => Action::Mouse { button: text("mouse")?.to_ascii_lowercase() },
             "media" => Action::Media { name: text("media")?.to_ascii_lowercase() },
-            "scroll" => Action::Scroll { direction: text("scroll")?, amount: 1 },
             "group" => Action::Group {
                 target: match &table["group"] {
                     Value::Integer(n) => Target::Number(*n),
@@ -404,11 +422,15 @@ impl Action {
                 format!("{{ macro = [{}] }}", steps.join(", "))
             }
             Action::Mouse { button } => format!("{{ mouse = {} }}", quote(button)),
-            Action::Scroll { direction, amount: 1 } => {
-                format!("{{ scroll = {} }}", quote(direction))
-            }
-            Action::Scroll { direction, amount } => {
-                format!("{{ scroll = {}, amount = {amount} }}", quote(direction))
+            Action::Scroll { direction, amount, with } => {
+                let mut text = format!("{{ scroll = {}", quote(direction));
+                if *amount != 1 {
+                    text += &format!(", amount = {amount}");
+                }
+                if !with.is_empty() {
+                    text += &format!(", with = {}", quote(with));
+                }
+                text + " }"
             }
             Action::Media { name } => format!("{{ media = {} }}", quote(name)),
             Action::Group { target: Target::Number(n) } => format!("{{ group = {n} }}"),
@@ -437,8 +459,14 @@ impl Action {
                 format!("Macro: {}", taps.collect::<Vec<_>>().join(", "))
             }
             Action::Mouse { button } => format!("{} mouse button", capitalize(button)),
-            Action::Scroll { direction, amount: 1 } => format!("Scroll {direction}"),
-            Action::Scroll { direction, amount } => format!("Scroll {direction} ×{amount}"),
+            Action::Scroll { direction, amount, with } => {
+                let held = match with.trim() {
+                    "" => String::new(),
+                    with => pretty_combo(with) + "+",
+                };
+                let times = if *amount == 1 { String::new() } else { format!(" ×{amount}") };
+                format!("{held}Scroll {direction}{times}")
+            }
             Action::Media { name } => capitalize(&name.replace('-', " ")),
             Action::Group { target: Target::Relative(s) } => format!("{} group", capitalize(s)),
             Action::Group { target: Target::Number(n) } => {
@@ -518,6 +546,8 @@ mod tests {
             "{ mouse = \"left\" }",
             "{ scroll = \"up\" }",
             "{ scroll = \"up\", amount = 3 }",
+            "{ scroll = \"down\", with = \"ctrl\" }",
+            "{ scroll = \"left\", amount = 2, with = \"ctrl+shift\" }",
             "{ media = \"play-pause\" }",
             "{ group = \"previous\" }",
             "{ group = 1 }",

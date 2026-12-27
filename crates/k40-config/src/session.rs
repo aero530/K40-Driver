@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 use crate::{
     client::{Event, Request, Status},
     model::{Action, Document, Slot},
+    presets,
     problems::{self, Field, Problem},
     shortcut,
 };
@@ -28,12 +29,18 @@ enum Daemon {
 enum Command {
     SelectGroup { index: usize },
     Select { control: String },
-    AddGroup,
+    /// `preset` is an index into the built-in groups; without it the group is empty.
+    AddGroup {
+        #[serde(default)]
+        preset: Option<usize>,
+    },
     RemoveGroup { index: usize },
     MoveGroup { from: usize, to: usize },
     RenameGroup { index: usize, name: String },
     SetLabel { key: usize, label: String },
     SetAction { slot: String, action: Action },
+    /// Give both directions of a dial ("outer" or "inner") a built-in function.
+    SetDialFunction { dial: String, function: usize },
     SetSleep { minutes: Option<i64> },
     SetRotation { rotation: Option<i64> },
     Apply {
@@ -99,6 +106,11 @@ pub fn choices() -> Value {
         "media": shortcut::media_names(),
         "maxText": MAX_NAME_UNITS,
         "maxGroups": GROUP_COUNT,
+        "groupPresets": presets::builtin().groups.iter().map(|g| &g.name).collect::<Vec<_>>(),
+        "dialFunctions": presets::builtin().dial_functions.iter().map(|f| json!({
+            "name": f.name,
+            "section": f.section,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -146,11 +158,17 @@ impl Session {
                 return Ok(None);
             }
 
-            Command::AddGroup => {
+            Command::AddGroup { preset } => {
                 if count >= GROUP_COUNT {
                     return Err("no room for another group".into());
                 }
-                self.doc.add_group();
+                match preset {
+                    Some(index) => {
+                        let group = presets::builtin().groups.get(index).ok_or("no such preset")?;
+                        self.doc.groups.push(group.clone());
+                    }
+                    None => self.doc.add_group(),
+                }
                 self.group = count;
             }
             Command::RemoveGroup { index } => {
@@ -186,6 +204,14 @@ impl Session {
             Command::SetAction { slot, action } => {
                 let slot = Slot::from_id(&slot).ok_or_else(|| format!("no slot {slot}"))?;
                 *self.doc.action_mut(self.group, slot).ok_or("no group")? = action;
+            }
+            Command::SetDialFunction { dial, function } => {
+                let (cw, ccw) =
+                    Document::dial_slots(&dial).ok_or_else(|| format!("no dial {dial}"))?;
+                let preset =
+                    presets::builtin().dial_functions.get(function).ok_or("no such function")?;
+                *self.doc.action_mut(self.group, cw).ok_or("no group")? = preset.cw.clone();
+                *self.doc.action_mut(self.group, ccw).ok_or("no group")? = preset.ccw.clone();
             }
             Command::SetSleep { minutes } => self.doc.sleep_minutes = minutes,
             Command::SetRotation { rotation } => self.doc.rotation = rotation,
@@ -366,6 +392,10 @@ impl Session {
             "groupProblem": self.problem(Some(self.group), &Field::GroupName),
             "control": self.control,
             "slots": self.slots(),
+            "dialFunctions": {
+                "outer": self.dial_function("outer"),
+                "inner": self.dial_function("inner"),
+            },
             "sleep": self.doc.sleep_minutes,
             "deviceSleep": self.status.sleep_minutes,
             "sleepProblem": self.problem(None, &Field::Sleep),
@@ -374,6 +404,13 @@ impl Session {
             "rotationProblem": self.problem(None, &Field::Rotation),
             "problems": self.problems.iter().map(|p| self.problem_view(p)).collect::<Vec<_>>(),
         })
+    }
+
+    /// Index of the built-in function a dial of the selected group is set to.
+    fn dial_function(&self, dial: &str) -> Option<usize> {
+        let (cw, ccw) = Document::dial_slots(dial)?;
+        let (cw, ccw) = (self.doc.action(self.group, cw)?, self.doc.action(self.group, ccw)?);
+        presets::builtin().dial_function(cw, ccw)
     }
 
     fn slots(&self) -> Map<String, Value> {
@@ -437,7 +474,7 @@ mod tests {
 
     fn running() -> Session {
         let mut s = Session::default();
-        let names = vec!["General".into(), "Media".into(), "Browser".into()];
+        let names = vec!["General presets".into(), "Photoshop1".into(), "Photoshop2".into()];
         s.event(&Event::Running(Status {
             connected: true,
             group_names: names,
@@ -463,12 +500,12 @@ mod tests {
         assert_eq!(v["daemon"], "running");
         assert_eq!(v["loaded"], true);
         assert_eq!(v["dirty"], false);
-        assert_eq!(v["groups"][1]["name"], "Media");
-        assert_eq!(v["slots"]["key2"]["label"], "Redo");
-        assert_eq!(v["slots"]["key2"]["summary"], "Ctrl+Shift+Z");
-        assert_eq!(v["slots"]["key2"]["action"], json!({"kind": "key", "combo": "ctrl+shift+z"}));
+        assert_eq!(v["groups"][1]["name"], "Photoshop1");
+        assert_eq!(v["slots"]["key3"]["label"], "Copy");
+        assert_eq!(v["slots"]["key3"]["summary"], "Ctrl+C");
+        assert_eq!(v["slots"]["key3"]["action"], json!({"kind": "key", "combo": "ctrl+c"}));
         assert_eq!(v["slots"]["next"]["action"], json!({"kind": "group", "target": "next"}));
-        assert_eq!(v["activeGroupName"], "General");
+        assert_eq!(v["activeGroupName"], "General presets");
     }
 
     #[test]
@@ -491,7 +528,7 @@ mod tests {
     fn edit_apply_and_revert() {
         let mut s = running();
         assert_eq!(send(&mut s, json!({"cmd": "apply"})), None);
-        let action = json!({"kind": "scroll", "direction": "up", "amount": 4});
+        let action = json!({"kind": "scroll", "direction": "up", "amount": 4, "with": ""});
         send(&mut s, json!({"cmd": "set_action", "slot": "outer_cw", "action": action}));
         assert!(s.is_dirty());
         let Some(Request::Apply { toml, expected }) = send(&mut s, json!({"cmd": "apply"})) else {
@@ -595,7 +632,7 @@ mod tests {
         );
         send(&mut s, json!({"cmd": "move_group", "from": 0, "to": 2}));
         assert_eq!(s.view()["group"], 0);
-        assert_eq!(s.view()["groups"][2]["name"], "General");
+        assert_eq!(s.view()["groups"][2]["name"], "General presets");
         // The numbers no longer match the daemon's.
         assert_eq!(send(&mut s, json!({"cmd": "activate_group"})), None);
         for n in 4..=6 {
@@ -609,6 +646,35 @@ mod tests {
             assert_eq!(s.view()["group"], left - 1);
         }
         assert!(s.command("{\"cmd\": \"remove_group\", \"index\": 0}").is_err());
+    }
+
+    #[test]
+    fn presets() {
+        let mut s = running();
+        let choices = choices();
+        let preset = |name: &str| {
+            let names = choices["groupPresets"].as_array().unwrap();
+            names.iter().position(|n| n == name).unwrap()
+        };
+        send(&mut s, json!({"cmd": "add_group", "preset": preset("Media")}));
+        let v = s.view();
+        assert_eq!((&v["group"], &v["groups"][3]["name"]), (&json!(3), &json!("Media")));
+        assert_eq!(v["slots"]["key3"]["label"], "Play/Pause");
+        assert_eq!(v["problems"], json!([]));
+        assert!(s.command("{\"cmd\": \"add_group\", \"preset\": 99}").is_err());
+
+        let functions = choices["dialFunctions"].as_array().unwrap();
+        let function = |name: &str| functions.iter().position(|f| f["name"] == name).unwrap();
+        assert_eq!(v["dialFunctions"]["outer"], function("Volume"));
+        send(&mut s, json!({"cmd": "set_dial_function", "dial": "inner", "function": function("Zoom canvas")}));
+        let v = s.view();
+        assert_eq!(v["dialFunctions"]["inner"], function("Zoom canvas"));
+        assert_eq!(v["slots"]["inner_cw"]["action"], json!({"kind": "key", "combo": "ctrl+equal"}));
+        assert_eq!(v["slots"]["inner_ccw"]["summary"], "Ctrl+Minus");
+        // Changing one direction by hand makes it a custom function again.
+        send(&mut s, json!({"cmd": "set_action", "slot": "inner_cw", "action": {"kind": "none"}}));
+        assert_eq!(s.view()["dialFunctions"]["inner"], Value::Null);
+        assert!(s.command("{\"cmd\": \"set_dial_function\", \"dial\": \"key1\", \"function\": 0}").is_err());
     }
 
     #[test]

@@ -13,7 +13,7 @@
 %global k40_rustflags -Clinker=clang -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--build-id -Clink-arg=-Wl,-z,relro,-z,now -Cdebuginfo=2 -Cstrip=none
 
 Name:           k40-driver
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Userspace driver for the Huion Keydial Remote K40
 
@@ -125,5 +125,9 @@ udevadm trigger --subsystem-match=hidraw --subsystem-match=input >/dev/null 2>&1
 %{_metainfodir}/org.k40.K40Config.metainfo.xml
 
 %changelog
+* Sun Dec 27 2026 K40-Driver contributors - 0.1.1-1
+- Ship the groups and dial functions of Huion's Windows driver as presets
+- Scrolling with keys held
+
 * Sun Dec 27 2026 K40-Driver contributors - 0.1.0-1
 - Initial package
