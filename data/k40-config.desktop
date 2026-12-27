@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=K40 Configuration
+GenericName=Keypad Configuration
+Comment=Set up the keys and dials of the Huion Keydial Remote K40
+Exec=k40-config
+Icon=k40-config
+Terminal=false
+Categories=Qt;KDE;Settings;HardwareSettings;
+Keywords=huion;keydial;k40;macro;shortcut;dial;
+StartupNotify=true
