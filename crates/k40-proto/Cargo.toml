@@ -1,0 +1,8 @@
+[package]
+name = "k40-proto"
+description = "Wire protocol of the Huion Keydial Remote K40 (no I/O)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

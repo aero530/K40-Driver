@@ -1,0 +1,9 @@
+# Huion binaries and raw captures stay out of the repo
+*.exe
+*.msi
+*.iso
+captures/raw/
+re/
+target/
+__pycache__/
+*.pyc
