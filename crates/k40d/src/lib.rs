@@ -23,6 +23,7 @@ pub mod engine;
 #[cfg(target_os = "linux")]
 pub mod grab;
 pub mod keys;
+pub mod presets;
 #[cfg(target_os = "linux")]
 pub mod session;
 pub mod transport;

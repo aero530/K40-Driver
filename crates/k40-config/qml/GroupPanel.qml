@@ -64,10 +64,29 @@ ColumnLayout {
         }
 
         Tool {
+            id: addButton
             text: "+"
             tip: panel.count < Store.choices.maxGroups ? "Add a group" : "The K40 has room for " + Store.choices.maxGroups + " groups"
             enabled: panel.count < Store.choices.maxGroups
-            onClicked: Store.send("add_group")
+            onClicked: addMenu.popup(addButton, 0, addButton.height)
+
+            Menu {
+                id: addMenu
+                MenuItem {
+                    text: "Empty group"
+                    onTriggered: Store.send("add_group")
+                }
+                MenuSeparator {}
+                Repeater {
+                    model: Store.choices.groupPresets
+                    delegate: MenuItem {
+                        required property int index
+                        required property string modelData
+                        text: modelData.replace(/&/g, "&&")
+                        onTriggered: Store.send("add_group", { "preset": index })
+                    }
+                }
+            }
         }
         Tool {
             text: "−"

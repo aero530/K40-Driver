@@ -159,8 +159,10 @@ impl<S: Sink> Engine<S> {
     fn trigger(&mut self, action: Action, now: Instant) -> bool {
         match action {
             Action::None | Action::Hold(_) => false,
-            Action::Scroll { axis, amount } => {
+            Action::Scroll { axis, amount, with } => {
+                self.press(&with);
                 self.emit(Output::Scroll { axis, amount });
+                self.release(&with);
                 false
             }
             Action::Macro(steps) => {
@@ -281,6 +283,7 @@ mod tests {
                 { action = { group = 3 } },
                 { action = { scroll = "right", amount = 2 } },
                 { action = { mouse = "left" } },
+                { action = { scroll = "up", with = "ctrl+shift" } },
             ]
             [groups.dials]
             outer_cw = { scroll = "down" }
@@ -455,6 +458,19 @@ mod tests {
             e.take(),
             [Output::Scroll { axis: Axis::Horizontal, amount: 2 }, down(0x110), up(0x110)]
         );
+    }
+
+    #[test]
+    fn scroll_with_keys_held() {
+        let mut e = engine();
+        let scroll = Output::Scroll { axis: Axis::Vertical, amount: 1 };
+        e.buttons(key(7));
+        e.buttons(0);
+        assert_eq!(e.take(), [down(29), down(42), scroll, up(42), up(29)]);
+        // A key that already holds Ctrl keeps it.
+        e.buttons(key(2));
+        e.buttons(key(2) | key(7));
+        assert_eq!(e.take(), [down(29), down(46), down(42), scroll, up(42)]);
     }
 
     #[test]

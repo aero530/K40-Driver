@@ -18,7 +18,7 @@ ColumnLayout {
         { "text": "Key combination", "action": { "kind": "key", "combo": "" } },
         { "text": "Macro", "action": { "kind": "macro", "steps": [""] } },
         { "text": "Mouse button", "action": { "kind": "mouse", "button": "left" } },
-        { "text": "Scroll", "action": { "kind": "scroll", "direction": "down", "amount": 1 } },
+        { "text": "Scroll", "action": { "kind": "scroll", "direction": "down", "amount": 1, "with": "" } },
         { "text": "Media key", "action": { "kind": "media", "name": "play-pause" } },
         { "text": "Switch group", "action": { "kind": "group", "target": "next" } }
     ]
@@ -91,6 +91,33 @@ ColumnLayout {
             value: editor.action.amount ?? 1
             Accessible.name: "Scroll amount"
             onValueModified: editor.change("amount", value)
+        }
+    }
+    RowLayout {
+        id: holding
+        // Keys held while the wheel turns, as in Ctrl+scroll.
+        readonly property var names: ["ctrl", "shift", "alt", "super"]
+        readonly property var titles: ["Ctrl", "Shift", "Alt", "Meta"]
+        readonly property var held: (editor.action.with ?? "").split("+").map(k => k.trim()).filter(k => k)
+
+        visible: editor.kind === "scroll"
+        Label { text: "Holding" }
+        Repeater {
+            model: holding.names
+            delegate: CheckBox {
+                required property int index
+                required property string modelData
+                text: holding.titles[index]
+                checked: holding.held.includes(modelData)
+                onToggled: {
+                    const others = holding.held.filter(k => k !== modelData)
+                    const wanted = checked ? others.concat(modelData) : others
+                    // These four in a fixed order, then whatever else the file had.
+                    const sorted = holding.names.filter(k => wanted.includes(k))
+                        .concat(wanted.filter(k => !holding.names.includes(k)))
+                    editor.change("with", sorted.join("+"))
+                }
+            }
         }
     }
     Choice {

@@ -3,6 +3,6 @@ resolver = "2"
 members = ["crates/k40-proto", "crates/k40d", "crates/k40ctl", "crates/k40-config"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"

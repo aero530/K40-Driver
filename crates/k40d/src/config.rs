@@ -77,6 +77,8 @@ pub enum Action {
         axis: Axis,
         /// Wheel detents; positive is up or right.
         amount: i32,
+        /// Keys held while the wheel turns, as in Ctrl+scroll.
+        with: Vec<u16>,
     },
     Group(GroupTarget),
 }
@@ -355,12 +357,15 @@ fn parse_action(value: &Value, group_count: usize) -> Result<Action, String> {
         Value::Table(t) => t,
         other => return Err(format!("unexpected {other}; {FORMS}")),
     };
-    let mut entries = table.iter().filter(|(k, _)| *k != "amount");
+    let mut entries = table.iter().filter(|(k, _)| *k != "amount" && *k != "with");
     let (Some((kind, arg)), None) = (entries.next(), entries.next()) else {
         return Err(FORMS.into());
     };
     if kind != "scroll" && table.contains_key("amount") {
         return Err("\"amount\" only applies to scroll".into());
+    }
+    if kind != "scroll" && table.contains_key("with") {
+        return Err("\"with\" only applies to scroll".into());
     }
     let text = || arg.as_str().ok_or_else(|| format!("{kind} needs a string, not {arg}"));
     match kind.as_str() {
@@ -406,7 +411,12 @@ fn parse_action(value: &Value, group_count: usize) -> Result<Action, String> {
                     ))
                 }
             };
-            Ok(Action::Scroll { axis, amount })
+            let with = match table.get("with") {
+                None => Vec::new(),
+                Some(Value::String(combo)) => parse_combo(combo)?,
+                Some(v) => return Err(format!("\"with\" needs a string such as \"ctrl\", not {v}")),
+            };
+            Ok(Action::Scroll { axis, amount, with })
         }
         "group" => match arg {
             Value::String(s) if s == "next" => Ok(Action::Group(GroupTarget::Next)),
@@ -575,8 +585,8 @@ mod tests {
         assert_eq!(c.groups.len(), 3);
         assert_eq!(c.device, DeviceSettings::default());
         assert_eq!(c.bluetooth, BluetoothSettings::default());
-        assert_eq!(c.groups[0].keys[1].action, Action::Hold(vec![29, 42, 44]));
-        assert!(c.groups.iter().all(|g| g.keys.iter().all(|k| k.action != Action::None)));
+        assert_eq!(c.groups[2].keys[3].action, Action::Hold(vec![29, 42, 23]));
+        assert_eq!(c.groups[2].keys[7].action, Action::None);
     }
 
     #[test]
@@ -587,7 +597,11 @@ mod tests {
         assert_eq!(one_key("{ media = \"mute\" }"), Ok(Action::Hold(vec![113])));
         assert_eq!(
             one_key("{ scroll = \"left\", amount = 3 }"),
-            Ok(Action::Scroll { axis: Axis::Horizontal, amount: -3 })
+            Ok(Action::Scroll { axis: Axis::Horizontal, amount: -3, with: vec![] })
+        );
+        assert_eq!(
+            one_key("{ scroll = \"up\", with = \"ctrl+shift\" }"),
+            Ok(Action::Scroll { axis: Axis::Vertical, amount: 1, with: vec![29, 42] })
         );
         assert_eq!(one_key("{ group = 1 }"), Ok(Action::Group(GroupTarget::Index(0))));
         assert_eq!(
@@ -610,6 +624,8 @@ mod tests {
             ("{ keys = \"a\" }", "unknown action \"keys\""),
             ("{ key = \"a\", mouse = \"left\" }", "one of key, macro"),
             ("{ key = \"a\", amount = 2 }", "only applies to scroll"),
+            ("{ key = \"a\", with = \"ctrl\" }", "only applies to scroll"),
+            ("{ scroll = \"up\", with = \"nokey\" }", "unknown key name"),
             ("{ scroll = \"up\", amount = 0 }", "from 1 to 100"),
             ("{ scroll = \"in\" }", "unknown scroll direction"),
             ("{ group = 2 }", "there is no group 2, the config has 1"),

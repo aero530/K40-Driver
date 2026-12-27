@@ -1,0 +1,197 @@
+# Groups and dial functions that come with the program. The configuration program offers
+# them when adding a group and in the "Function" list of a dial.
+#
+# "General presets", "Photoshop1" and "Photoshop2" are the groups Huion's Windows driver
+# (20.0.1.67) starts out with, and the dial functions are the ones it offers, sending the same
+# keys. Clockwise and counter-clockwise are as in that driver, see docs/presets.md.
+
+[[groups]]
+name = "General presets"
+keys = [
+    { label = "Undo", action = { key = "ctrl+z" } },
+    { label = "Backspace", action = { key = "backspace" } },
+    { label = "Copy", action = { key = "ctrl+c" } },
+    { label = "V", action = { key = "v" } },
+    { label = "Paste", action = { key = "ctrl+v" } },
+    { label = "B", action = { key = "b" } },
+    { label = "Space", action = { key = "space" } },
+    { label = "E", action = { key = "e" } },
+]
+[groups.dials]
+outer_cw = { scroll = "up" }
+outer_ccw = { scroll = "down" }
+inner_cw = { key = "alt+f13" }
+inner_ccw = { key = "alt+f14" }
+
+[[groups]]
+name = "Photoshop1"
+keys = [
+    { label = "Undo", action = { key = "ctrl+z" } },
+    { label = "Delete", action = { key = "delete" } },
+    { label = "Copy", action = { key = "ctrl+c" } },
+    { label = "Paste", action = { key = "ctrl+v" } },
+    { label = "Move", action = { key = "v" } },
+    { label = "Brush", action = { key = "b" } },
+    { label = "Hand", action = { key = "space" } },
+    { label = "Eraser", action = { key = "e" } },
+]
+[groups.dials]
+outer_cw = { scroll = "up" }
+outer_ccw = { scroll = "down" }
+inner_cw = { key = "alt+f13" }
+inner_ccw = { key = "alt+f14" }
+
+[[groups]]
+name = "Photoshop2"
+keys = [
+    { label = "Lasso", action = { key = "l" } },
+    { label = "K", action = { key = "k" } },
+    { label = "Deselect", action = { key = "ctrl+d" } },
+    { label = "Invert sel.", action = { key = "ctrl+shift+i" } },
+    { label = "Ctrl", action = { key = "ctrl" } },
+    { label = "Alt", action = { key = "alt" } },
+    { label = "Save", action = { key = "ctrl+s" } },
+    { label = "", action = "none" },
+]
+[groups.dials]
+outer_cw = { key = "ctrl+equal" }
+outer_ccw = { key = "ctrl+minus" }
+inner_cw = { key = "rightbracket" }
+inner_ccw = { key = "leftbracket" }
+
+[[groups]]
+name = "Media"
+keys = [
+    { label = "Previous", action = { media = "previous-track" } },
+    { label = "Next", action = { media = "next-track" } },
+    { label = "Play/Pause", action = { media = "play-pause" } },
+    { label = "Stop", action = { media = "stop" } },
+    { label = "Mute", action = { media = "mute" } },
+    { label = "Mic mute", action = { media = "mic-mute" } },
+    { label = "Back 5s", action = { key = "left" } },
+    { label = "Forward 5s", action = { key = "right" } },
+]
+[groups.dials]
+outer_cw = { media = "volume-up" }
+outer_ccw = { media = "volume-down" }
+inner_cw = { key = "right" }
+inner_ccw = { key = "left" }
+
+[[groups]]
+name = "Browser"
+keys = [
+    { label = "Back", action = { key = "alt+left" } },
+    { label = "Forward", action = { key = "alt+right" } },
+    { label = "New tab", action = { key = "ctrl+t" } },
+    { label = "Close tab", action = { key = "ctrl+w" } },
+    { label = "Reopen tab", action = { key = "ctrl+shift+t" } },
+    { label = "Reload", action = { key = "f5" } },
+    { label = "Find", action = { key = "ctrl+f" } },
+    { label = "Full screen", action = { key = "f11" } },
+]
+[groups.dials]
+outer_cw = { scroll = "down", amount = 2 }
+outer_ccw = { scroll = "up", amount = 2 }
+inner_cw = { key = "ctrl+tab" }
+inner_ccw = { key = "ctrl+shift+tab" }
+
+# Huion "Default" 0
+[[dial_functions]]
+section = "General"
+name = "Zoom canvas"
+cw = { key = "ctrl+equal" }
+ccw = { key = "ctrl+minus" }
+
+# Huion "Default" 1, and Photoshop "Rotate Canvas"
+[[dial_functions]]
+section = "General"
+name = "Rotate canvas"
+cw = { key = "alt+f13" }
+ccw = { key = "alt+f14" }
+
+# Huion "Default" 2, and Photoshop "Brush Size"
+[[dial_functions]]
+section = "General"
+name = "Brush size"
+cw = { key = "rightbracket" }
+ccw = { key = "leftbracket" }
+
+# Huion "Default" 3; also its slider and parameter functions for Lightroom,
+# Premiere Pro and TVPaint, and "Zoom In/Out Canvas" for Clip Studio Paint
+[[dial_functions]]
+section = "General"
+name = "Scroll"
+cw = { scroll = "up" }
+ccw = { scroll = "down" }
+
+# Huion "Multimedia" 0
+[[dial_functions]]
+section = "Media"
+name = "Previous/next track"
+cw = { media = "previous-track" }
+ccw = { media = "next-track" }
+
+# Huion "Multimedia" 1
+[[dial_functions]]
+section = "Media"
+name = "Volume"
+cw = { media = "volume-up" }
+ccw = { media = "volume-down" }
+
+# Huion "Multimedia" 2, and Premiere Pro "Previous Frame/Next Frame"
+[[dial_functions]]
+section = "Media"
+name = "Previous/next frame"
+cw = { key = "left" }
+ccw = { key = "right" }
+
+# also TVPaint "Switch Layers"
+[[dial_functions]]
+section = "Photoshop"
+name = "Adjust selected parameter"
+cw = { key = "up" }
+ccw = { key = "down" }
+
+[[dial_functions]]
+section = "Photoshop"
+name = "Switch layers"
+cw = { key = "alt+rightbracket" }
+ccw = { key = "alt+leftbracket" }
+
+[[dial_functions]]
+section = "Premiere Pro"
+name = "Time unit scaling"
+cw = { key = "minus" }
+ccw = { key = "equal" }
+
+[[dial_functions]]
+section = "Clip Studio Paint"
+name = "Rotate canvas"
+cw = { key = "apostrophe" }
+ccw = { key = "minus" }
+
+[[dial_functions]]
+section = "TVPaint Animation"
+name = "Previous/next frame"
+cw = { key = "right" }
+ccw = { key = "left" }
+
+# Huion "Mouse Key": the wheel with modifiers held. It offers any mix of Ctrl, Shift, Alt and
+# Win; these are the single ones.
+[[dial_functions]]
+section = "Mouse"
+name = "Ctrl+scroll"
+cw = { scroll = "up", with = "ctrl" }
+ccw = { scroll = "down", with = "ctrl" }
+
+[[dial_functions]]
+section = "Mouse"
+name = "Shift+scroll"
+cw = { scroll = "up", with = "shift" }
+ccw = { scroll = "down", with = "shift" }
+
+[[dial_functions]]
+section = "Mouse"
+name = "Alt+scroll"
+cw = { scroll = "up", with = "alt" }
+ccw = { scroll = "down", with = "alt" }

@@ -40,9 +40,9 @@ From a clone of this repository:
 sudo dnf install git rpm-build rpmdevtools
 sudo dnf builddep packaging/k40-driver.spec
 rpmdev-setuptree
-git archive --prefix=k40-driver-0.1.0/ -o ~/rpmbuild/SOURCES/k40-driver-0.1.0.tar.gz HEAD
+git archive --prefix=k40-driver-0.1.1/ -o ~/rpmbuild/SOURCES/k40-driver-0.1.1.tar.gz HEAD
 rpmbuild -bb packaging/k40-driver.spec
-sudo dnf install ~/rpmbuild/RPMS/$(uname -m)/k40-driver-0.1.0-*.rpm
+sudo dnf install ~/rpmbuild/RPMS/$(uname -m)/k40-driver-0.1.1-*.rpm
 ```
 
 The build downloads Rust crates, so it needs network access. `git archive` packages the last
@@ -104,7 +104,12 @@ Start "K40 Configuration" from the application menu, or run `k40-config`.
 
 - Click a key, preset button or dial in the picture and choose its action on the right.
   For keys you can also set the label shown on the remote's screen.
+- For a dial, **Function** lists ready-made pairs of actions such as zoom, brush size, scroll
+  and volume. These are the dial functions of Huion's Windows driver; see
+  [docs/presets.md](docs/presets.md).
 - Add, remove, reorder and rename groups on the left, and set sleep time and screen rotation.
+  **+** adds an empty group or one of the built-in ones: General presets, Photoshop1,
+  Photoshop2, Media and Browser.
 - Press **Apply** to save and use the changes. **Revert** discards them.
 
 Applying rewrites the config file. The comment block at the top is kept; other comments are
@@ -113,7 +118,8 @@ not.
 ### With the config file
 
 The file is `~/.config/k40/config.toml` (under `$XDG_CONFIG_HOME` if that is set). `k40d`
-creates it on first run with three groups: General, Media and Browser. After editing it, run
+creates it on first run with the three groups Huion's Windows driver starts out with: General
+presets, Photoshop1 and Photoshop2. After editing it, run
 `k40ctl reload`. If the file has mistakes, the driver keeps its current settings and
 `k40ctl status` lists what is wrong.
 
@@ -130,22 +136,22 @@ previous = { group = "previous" }
 next = { group = "next" }
 
 [[groups]]
-name = "General"
+name = "General presets"
 keys = [
     { label = "Undo", action = { key = "ctrl+z" } },
-    { label = "Redo", action = { key = "ctrl+shift+z" } },
+    { label = "Backspace", action = { key = "backspace" } },
     { label = "Copy", action = { key = "ctrl+c" } },
+    { label = "V", action = { key = "v" } },
     { label = "Paste", action = { key = "ctrl+v" } },
-    { label = "Cut", action = { key = "ctrl+x" } },
-    { label = "Save", action = { key = "ctrl+s" } },
-    { label = "Shift", action = { key = "shift" } },
-    { label = "Ctrl", action = { key = "ctrl" } },
+    { label = "B", action = { key = "b" } },
+    { label = "Space", action = { key = "space" } },
+    { label = "E", action = { key = "e" } },
 ]
 [groups.dials]
-outer_cw = { scroll = "down" }
-outer_ccw = { scroll = "up" }
-inner_cw = { key = "ctrl+equal" }
-inner_ccw = { key = "ctrl+minus" }
+outer_cw = { scroll = "up" }
+outer_ccw = { scroll = "down" }
+inner_cw = { key = "alt+f13" }
+inner_ccw = { key = "alt+f14" }
 ```
 
 Keys 1, 3, 5, 7 are down the left side of the screen and 2, 4, 6, 8 down the right. There can
@@ -157,6 +163,7 @@ be up to 6 groups. Names and labels can be up to 28 characters; the screen may s
 | `{ macro = ["ctrl+k", 50, "ctrl+s"] }` | key presses in order; numbers are delays in ms |
 | `{ mouse = "left" }` | `left`, `right`, `middle`, `side`, `extra`, `back`, `forward` |
 | `{ scroll = "up", amount = 3 }` | `up`, `down`, `left`, `right`; `amount` defaults to 1 |
+| `{ scroll = "up", with = "ctrl" }` | the wheel while keys are held, for example to zoom |
 | `{ media = "play-pause" }` | also `next-track`, `volume-up`, `mute` and others |
 | `{ group = "next" }` | `next`, `previous` or a group number |
 | `"none"` | nothing |

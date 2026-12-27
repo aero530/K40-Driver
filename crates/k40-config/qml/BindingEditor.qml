@@ -41,6 +41,23 @@ ColumnLayout {
     }
     ProblemText { text: editor.isKey ? editor.info.labelProblem : "" }
 
+    // Ready-made pairs of actions for a dial; picking one fills in both directions.
+    Label { visible: editor.isDial; text: "Function" }
+    ComboBox {
+        id: dialFunction
+        readonly property var functions: Store.choices.dialFunctions
+        readonly property var current: editor.isDial ? Store.v.dialFunctions[editor.control] : null
+
+        Layout.fillWidth: true
+        Layout.bottomMargin: 6
+        visible: editor.isDial
+        model: functions.map(f => f.section + ": " + f.name)
+        currentIndex: current ?? -1
+        displayText: currentIndex < 0 ? "Custom" : currentText
+        Accessible.name: "Dial function"
+        onActivated: index => Store.send("set_dial_function", { "dial": editor.control, "function": index })
+    }
+
     Label {
         Layout.topMargin: editor.isKey ? 6 : 0
         text: editor.isDial ? "Clockwise" : "Action"

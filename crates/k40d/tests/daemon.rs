@@ -583,7 +583,7 @@ async fn invalid_config_at_start_falls_back_to_defaults() {
     let rig = Rig::new("invalid", "nonsense");
     let status = rig.outputs.status.borrow().clone();
     assert!(!status.config_error.is_empty());
-    assert_eq!(status.group_names, ["General", "Media", "Browser"]);
+    assert_eq!(status.group_names, ["General presets", "Photoshop1", "Photoshop2"]);
 }
 
 #[tokio::test(start_paused = true)]

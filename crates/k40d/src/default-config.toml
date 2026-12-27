@@ -9,6 +9,7 @@
 #   { macro = ["ctrl+k", 50, "ctrl+s"] }   taps in order; numbers are delays in ms
 #   { mouse = "left" }                     left, right, middle, side, extra, back, forward
 #   { scroll = "up", amount = 3 }          up, down, left, right; amount defaults to 1
+#   { scroll = "up", with = "ctrl" }       the wheel while keys are held, here to zoom
 #   { media = "play-pause" }               also next-track, volume-up, mute, ...
 #   { group = "next" }                     next, previous, or a group number
 #   "none"
@@ -29,56 +30,58 @@
 previous = { group = "previous" }
 next = { group = "next" }
 
+# These three groups are the ones Huion's Windows driver starts out with. The configuration
+# program has more to add, such as "Media" and "Browser".
 [[groups]]
-name = "General"
+name = "General presets"
 keys = [
     { label = "Undo", action = { key = "ctrl+z" } },
-    { label = "Redo", action = { key = "ctrl+shift+z" } },
+    { label = "Backspace", action = { key = "backspace" } },
+    { label = "Copy", action = { key = "ctrl+c" } },
+    { label = "V", action = { key = "v" } },
+    { label = "Paste", action = { key = "ctrl+v" } },
+    { label = "B", action = { key = "b" } },
+    { label = "Space", action = { key = "space" } },
+    { label = "E", action = { key = "e" } },
+]
+[groups.dials]
+outer_cw = { scroll = "up" }
+outer_ccw = { scroll = "down" }
+inner_cw = { key = "alt+f13" }
+inner_ccw = { key = "alt+f14" }
+
+[[groups]]
+name = "Photoshop1"
+keys = [
+    { label = "Undo", action = { key = "ctrl+z" } },
+    { label = "Delete", action = { key = "delete" } },
     { label = "Copy", action = { key = "ctrl+c" } },
     { label = "Paste", action = { key = "ctrl+v" } },
-    { label = "Cut", action = { key = "ctrl+x" } },
-    { label = "Save", action = { key = "ctrl+s" } },
-    { label = "Shift", action = { key = "shift" } },
+    { label = "Move", action = { key = "v" } },
+    { label = "Brush", action = { key = "b" } },
+    { label = "Hand", action = { key = "space" } },
+    { label = "Eraser", action = { key = "e" } },
+]
+[groups.dials]
+outer_cw = { scroll = "up" }
+outer_ccw = { scroll = "down" }
+inner_cw = { key = "alt+f13" }
+inner_ccw = { key = "alt+f14" }
+
+[[groups]]
+name = "Photoshop2"
+keys = [
+    { label = "Lasso", action = { key = "l" } },
+    { label = "K", action = { key = "k" } },
+    { label = "Deselect", action = { key = "ctrl+d" } },
+    { label = "Invert sel.", action = { key = "ctrl+shift+i" } },
     { label = "Ctrl", action = { key = "ctrl" } },
+    { label = "Alt", action = { key = "alt" } },
+    { label = "Save", action = { key = "ctrl+s" } },
+    { label = "", action = "none" },
 ]
 [groups.dials]
-outer_cw = { scroll = "down" }
-outer_ccw = { scroll = "up" }
-inner_cw = { key = "ctrl+equal" }
-inner_ccw = { key = "ctrl+minus" }
-
-[[groups]]
-name = "Media"
-keys = [
-    { label = "Previous", action = { media = "previous-track" } },
-    { label = "Next", action = { media = "next-track" } },
-    { label = "Play/Pause", action = { media = "play-pause" } },
-    { label = "Stop", action = { media = "stop" } },
-    { label = "Mute", action = { media = "mute" } },
-    { label = "Mic mute", action = { media = "mic-mute" } },
-    { label = "Back 5s", action = { key = "left" } },
-    { label = "Forward 5s", action = { key = "right" } },
-]
-[groups.dials]
-outer_cw = { media = "volume-up" }
-outer_ccw = { media = "volume-down" }
-inner_cw = { key = "right" }
-inner_ccw = { key = "left" }
-
-[[groups]]
-name = "Browser"
-keys = [
-    { label = "Back", action = { key = "alt+left" } },
-    { label = "Forward", action = { key = "alt+right" } },
-    { label = "New tab", action = { key = "ctrl+t" } },
-    { label = "Close tab", action = { key = "ctrl+w" } },
-    { label = "Reopen tab", action = { key = "ctrl+shift+t" } },
-    { label = "Reload", action = { key = "f5" } },
-    { label = "Find", action = { key = "ctrl+f" } },
-    { label = "Full screen", action = { key = "f11" } },
-]
-[groups.dials]
-outer_cw = { scroll = "down", amount = 2 }
-outer_ccw = { scroll = "up", amount = 2 }
-inner_cw = { key = "ctrl+tab" }
-inner_ccw = { key = "ctrl+shift+tab" }
+outer_cw = { key = "ctrl+equal" }
+outer_ccw = { key = "ctrl+minus" }
+inner_cw = { key = "rightbracket" }
+inner_ccw = { key = "leftbracket" }

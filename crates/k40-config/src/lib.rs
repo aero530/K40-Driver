@@ -16,6 +16,7 @@ pub mod client;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 pub mod gui;
 pub mod model;
+pub mod presets;
 pub mod problems;
 pub mod session;
 pub mod shortcut;
