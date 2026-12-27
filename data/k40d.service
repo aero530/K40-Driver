@@ -1,0 +1,17 @@
+[Unit]
+Description=Huion Keydial Remote K40 driver
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.k40.K40d
+# Found in /usr/local/bin or /usr/bin.
+ExecStart=k40d
+ExecReload=kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

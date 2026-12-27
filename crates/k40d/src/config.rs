@@ -1,0 +1,499 @@
+//! Configuration file: TOML text to validated bindings.
+//!
+//! The format is described in `default-config.toml`, which is also what gets written on
+//! first run.
+
+use std::{
+    env, fmt, fs, io,
+    path::{Path, PathBuf},
+};
+
+use k40_proto::{GROUP_COUNT, KEY_COUNT, MAX_NAME_UNITS};
+use serde::Deserialize;
+use toml::Value;
+
+use crate::keys;
+
+pub const DEFAULT_CONFIG: &str = include_str!("default-config.toml");
+
+const MAX_SCROLL: i64 = 100;
+const MAX_DELAY_MS: i64 = 10_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub device: DeviceSettings,
+    pub preset_previous: Action,
+    pub preset_next: Action,
+    /// One to six groups.
+    pub groups: Vec<Group>,
+}
+
+/// Settings stored on the device. `None` leaves the current value alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeviceSettings {
+    pub sleep_minutes: Option<u8>,
+    pub rotation: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub name: String,
+    pub keys: [Key; KEY_COUNT],
+    pub outer_cw: Action,
+    pub outer_ccw: Action,
+    pub inner_cw: Action,
+    pub inner_ccw: Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Key {
+    pub label: String,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Action {
+    #[default]
+    None,
+    /// Input codes (keys, media keys, mouse buttons) pressed in order and held until release.
+    Hold(Vec<u16>),
+    Macro(Vec<MacroStep>),
+    Scroll {
+        axis: Axis,
+        /// Wheel detents; positive is up or right.
+        amount: i32,
+    },
+    Group(GroupTarget),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MacroStep {
+    Tap(Vec<u16>),
+    DelayMs(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupTarget {
+    Next,
+    Previous,
+    /// Zero-based index into [`Config::groups`].
+    Index(usize),
+}
+
+/// Everything wrong with a configuration, one problem per line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigError(pub Vec<String>);
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.join("\n"))
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+// The file as written. Actions stay untyped here so that mistakes in them can be reported
+// with their location and the accepted forms instead of serde's generic enum errors.
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    #[serde(default)]
+    device: RawDevice,
+    #[serde(default)]
+    preset_buttons: RawPresetButtons,
+    #[serde(default)]
+    groups: Vec<RawGroup>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDevice {
+    sleep_minutes: Option<i64>,
+    rotation: Option<i64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawPresetButtons {
+    previous: Option<Value>,
+    next: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGroup {
+    name: String,
+    #[serde(default)]
+    keys: Vec<RawKey>,
+    #[serde(default)]
+    dials: RawDials,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKey {
+    #[serde(default)]
+    label: String,
+    action: Option<Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDials {
+    outer_cw: Option<Value>,
+    outer_ccw: Option<Value>,
+    inner_cw: Option<Value>,
+    inner_ccw: Option<Value>,
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config, ConfigError> {
+        let raw: RawConfig =
+            toml::from_str(text).map_err(|e| ConfigError(vec![e.to_string().trim().into()]))?;
+        let mut check = Checker { group_count: raw.groups.len(), errors: Vec::new() };
+
+        if raw.groups.is_empty() {
+            check.error("config", "at least one [[groups]] entry is needed");
+        }
+        if raw.groups.len() > GROUP_COUNT {
+            let n = raw.groups.len();
+            check.error("config", format!("{n} groups, but the K40 has room for {GROUP_COUNT}"));
+        }
+        let device = DeviceSettings {
+            sleep_minutes: check.one_of("device.sleep_minutes", raw.device.sleep_minutes, &[15, 30, 60]),
+            rotation: check.one_of("device.rotation", raw.device.rotation, &[1, 2, 3, 4]),
+        };
+        let mut preset = |name: &str, value: Option<Value>, default| match value {
+            Some(v) => check.action(&format!("preset_buttons.{name}"), Some(v)),
+            None => Action::Group(default),
+        };
+        let preset_previous = preset("previous", raw.preset_buttons.previous, GroupTarget::Previous);
+        let preset_next = preset("next", raw.preset_buttons.next, GroupTarget::Next);
+        let groups =
+            raw.groups.into_iter().enumerate().map(|(i, g)| check.group(i + 1, g)).collect();
+
+        if check.errors.is_empty() {
+            Ok(Config { device, preset_previous, preset_next, groups })
+        } else {
+            Err(ConfigError(check.errors))
+        }
+    }
+}
+
+struct Checker {
+    group_count: usize,
+    errors: Vec<String>,
+}
+
+impl Checker {
+    fn error(&mut self, at: &str, message: impl fmt::Display) {
+        self.errors.push(format!("{at}: {message}"));
+    }
+
+    fn one_of(&mut self, at: &str, value: Option<i64>, allowed: &[u8]) -> Option<u8> {
+        let value = value?;
+        let found = allowed.iter().copied().find(|a| i64::from(*a) == value);
+        if found.is_none() {
+            let allowed: Vec<_> = allowed.iter().map(u8::to_string).collect();
+            self.error(at, format!("{value} is not one of {}", allowed.join(", ")));
+        }
+        found
+    }
+
+    fn text(&mut self, at: &str, text: &str) {
+        let units = text.encode_utf16().count();
+        if units > MAX_NAME_UNITS {
+            self.error(at, format!("\"{text}\" is {units} characters, the limit is {MAX_NAME_UNITS}"));
+        }
+        if text.chars().any(char::is_control) {
+            self.error(at, "control characters are not allowed");
+        }
+    }
+
+    fn group(&mut self, number: usize, raw: RawGroup) -> Group {
+        let at = format!("group {number} (\"{}\")", raw.name);
+        if raw.name.trim().is_empty() {
+            self.error(&at, "name must not be empty");
+        }
+        self.text(&format!("{at} name"), &raw.name);
+        if raw.keys.len() > KEY_COUNT {
+            self.error(&at, format!("{} keys, but the K40 has {KEY_COUNT}", raw.keys.len()));
+        }
+        let mut keys: [Key; KEY_COUNT] = Default::default();
+        for (i, key) in raw.keys.into_iter().take(KEY_COUNT).enumerate() {
+            let at = format!("{at} key {}", i + 1);
+            self.text(&format!("{at} label"), &key.label);
+            keys[i] = Key { label: key.label, action: self.action(&at, key.action) };
+        }
+        Group {
+            name: raw.name,
+            keys,
+            outer_cw: self.action(&format!("{at} dials.outer_cw"), raw.dials.outer_cw),
+            outer_ccw: self.action(&format!("{at} dials.outer_ccw"), raw.dials.outer_ccw),
+            inner_cw: self.action(&format!("{at} dials.inner_cw"), raw.dials.inner_cw),
+            inner_ccw: self.action(&format!("{at} dials.inner_ccw"), raw.dials.inner_ccw),
+        }
+    }
+
+    fn action(&mut self, at: &str, value: Option<Value>) -> Action {
+        let Some(value) = value else { return Action::None };
+        parse_action(&value, self.group_count).unwrap_or_else(|e| {
+            self.error(at, e);
+            Action::None
+        })
+    }
+}
+
+fn parse_action(value: &Value, group_count: usize) -> Result<Action, String> {
+    const FORMS: &str = "an action is \"none\" or a table with one of key, macro, mouse, scroll, \
+                         media, group, for example { key = \"ctrl+z\" }";
+    let table = match value {
+        Value::String(s) if s == "none" => return Ok(Action::None),
+        Value::Table(t) => t,
+        other => return Err(format!("unexpected {other}; {FORMS}")),
+    };
+    let mut entries = table.iter().filter(|(k, _)| *k != "amount");
+    let (Some((kind, arg)), None) = (entries.next(), entries.next()) else {
+        return Err(FORMS.into());
+    };
+    if kind != "scroll" && table.contains_key("amount") {
+        return Err("\"amount\" only applies to scroll".into());
+    }
+    let text = || arg.as_str().ok_or_else(|| format!("{kind} needs a string, not {arg}"));
+    match kind.as_str() {
+        "key" => Ok(Action::Hold(parse_combo(text()?)?)),
+        "macro" => parse_macro(arg).map(Action::Macro),
+        "mouse" => {
+            let name = text()?;
+            let code = keys::mouse_code(name).ok_or_else(|| {
+                format!(
+                    "unknown mouse button \"{name}\", expected left, right, middle, side, \
+                     extra, back or forward"
+                )
+            })?;
+            Ok(Action::Hold(vec![code]))
+        }
+        "media" => {
+            let name = text()?;
+            let code = keys::media_code(name).ok_or_else(|| {
+                format!("unknown media key \"{name}\", expected one of {}", keys::media_names())
+            })?;
+            Ok(Action::Hold(vec![code]))
+        }
+        "scroll" => {
+            let amount = match table.get("amount") {
+                None => 1,
+                Some(v) => match v.as_integer() {
+                    Some(n @ 1..=MAX_SCROLL) => n as i32,
+                    _ => {
+                        return Err(format!(
+                            "scroll amount must be a whole number from 1 to {MAX_SCROLL}, not {v}"
+                        ))
+                    }
+                },
+            };
+            let (axis, amount) = match text()? {
+                "up" => (Axis::Vertical, amount),
+                "down" => (Axis::Vertical, -amount),
+                "right" => (Axis::Horizontal, amount),
+                "left" => (Axis::Horizontal, -amount),
+                other => {
+                    return Err(format!(
+                        "unknown scroll direction \"{other}\", expected up, down, left or right"
+                    ))
+                }
+            };
+            Ok(Action::Scroll { axis, amount })
+        }
+        "group" => match arg {
+            Value::String(s) if s == "next" => Ok(Action::Group(GroupTarget::Next)),
+            Value::String(s) if s == "previous" || s == "prev" => {
+                Ok(Action::Group(GroupTarget::Previous))
+            }
+            Value::Integer(n) if *n >= 1 && *n <= group_count as i64 => {
+                Ok(Action::Group(GroupTarget::Index(*n as usize - 1)))
+            }
+            Value::Integer(n) => {
+                Err(format!("there is no group {n}, the config has {group_count}"))
+            }
+            other => Err(format!(
+                "group must be \"next\", \"previous\" or a group number, not {other}"
+            )),
+        },
+        other => Err(format!("unknown action \"{other}\"; {FORMS}")),
+    }
+}
+
+fn parse_combo(text: &str) -> Result<Vec<u16>, String> {
+    let mut codes = Vec::new();
+    for name in text.split('+').map(str::trim) {
+        if name.is_empty() {
+            return Err(format!(
+                "\"{text}\" has an empty key name; the +/= key is called \"equal\""
+            ));
+        }
+        let code = keys::key_code(name)
+            .ok_or_else(|| format!("unknown key name \"{name}\" in \"{text}\""))?;
+        if codes.contains(&code) {
+            return Err(format!("key \"{name}\" appears twice in \"{text}\""));
+        }
+        codes.push(code);
+    }
+    Ok(codes)
+}
+
+fn parse_macro(value: &Value) -> Result<Vec<MacroStep>, String> {
+    let steps = value
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or("macro needs a non-empty list such as [\"ctrl+k\", 50, \"ctrl+s\"]")?;
+    let step = |v: &Value| match v {
+        Value::String(s) => parse_combo(s).map(MacroStep::Tap),
+        Value::Integer(ms @ 0..=MAX_DELAY_MS) => Ok(MacroStep::DelayMs(*ms as u32)),
+        other => Err(format!(
+            "macro step {other} is neither a key combo nor a delay from 0 to {MAX_DELAY_MS} ms"
+        )),
+    };
+    steps.iter().map(step).collect()
+}
+
+/// `$XDG_CONFIG_HOME/k40/config.toml`, falling back to `~/.config`.
+pub fn default_path() -> Option<PathBuf> {
+    let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?;
+    Some(base.join("k40").join("config.toml"))
+}
+
+/// Read the config file, creating it with [`DEFAULT_CONFIG`] if it does not exist.
+pub fn read_or_create(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            write(path, DEFAULT_CONFIG)?;
+            log::info!("created default config {}", path.display());
+            Ok(DEFAULT_CONFIG.into())
+        }
+        other => other,
+    }
+}
+
+/// Replace the config file in one step, so a crash cannot leave half a file.
+pub fn write(path: &Path, text: &str) -> io::Result<()> {
+    // Follow symlinks: dotfile managers link configs into place.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("toml.tmp");
+    fs::write(&temp, text)?;
+    fs::rename(&temp, &path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_key(action: &str) -> Result<Action, String> {
+        let text = format!("[[groups]]\nname = \"G\"\nkeys = [{{ label = \"L\", action = {action} }}]");
+        Config::parse(&text).map(|c| c.groups[0].keys[0].action.clone()).map_err(|e| e.to_string())
+    }
+
+    #[track_caller]
+    fn assert_error(text: &str, want: &str) {
+        let e = Config::parse(text).unwrap_err().to_string();
+        assert!(e.contains(want), "{e:?} does not contain {want:?}");
+    }
+
+    #[test]
+    fn default_config_is_valid() {
+        let c = Config::parse(DEFAULT_CONFIG).unwrap();
+        assert_eq!(c.groups.len(), 3);
+        assert_eq!(c.device, DeviceSettings::default());
+        assert_eq!(c.groups[0].keys[1].action, Action::Hold(vec![29, 42, 44]));
+        assert!(c.groups.iter().all(|g| g.keys.iter().all(|k| k.action != Action::None)));
+    }
+
+    #[test]
+    fn actions() {
+        assert_eq!(one_key("\"none\""), Ok(Action::None));
+        assert_eq!(one_key("{ key = \"Ctrl + Z\" }"), Ok(Action::Hold(vec![29, 44])));
+        assert_eq!(one_key("{ mouse = \"middle\" }"), Ok(Action::Hold(vec![0x112])));
+        assert_eq!(one_key("{ media = \"mute\" }"), Ok(Action::Hold(vec![113])));
+        assert_eq!(
+            one_key("{ scroll = \"left\", amount = 3 }"),
+            Ok(Action::Scroll { axis: Axis::Horizontal, amount: -3 })
+        );
+        assert_eq!(one_key("{ group = 1 }"), Ok(Action::Group(GroupTarget::Index(0))));
+        assert_eq!(
+            one_key("{ macro = [\"ctrl+k\", 50, \"a\"] }"),
+            Ok(Action::Macro(vec![
+                MacroStep::Tap(vec![29, 37]),
+                MacroStep::DelayMs(50),
+                MacroStep::Tap(vec![30]),
+            ]))
+        );
+    }
+
+    #[test]
+    fn bad_actions_say_what_and_where() {
+        for (action, want) in [
+            ("{ key = \"ctrl+foo\" }", "group 1 (\"G\") key 1: unknown key name \"foo\""),
+            ("{ key = \"ctrl++\" }", "called \"equal\""),
+            ("{ key = \"ctrl+control\" }", "twice"),
+            ("{ key = 5 }", "needs a string"),
+            ("{ keys = \"a\" }", "unknown action \"keys\""),
+            ("{ key = \"a\", mouse = \"left\" }", "one of key, macro"),
+            ("{ key = \"a\", amount = 2 }", "only applies to scroll"),
+            ("{ scroll = \"up\", amount = 0 }", "from 1 to 100"),
+            ("{ scroll = \"in\" }", "unknown scroll direction"),
+            ("{ group = 2 }", "there is no group 2, the config has 1"),
+            ("{ group = \"first\" }", "group number"),
+            ("{ macro = [] }", "non-empty"),
+            ("{ macro = [\"a\", -1] }", "macro step -1"),
+            ("{ media = \"pley\" }", "play-pause"),
+            ("\"ctrl+z\"", "an action is"),
+        ] {
+            let e = one_key(action).unwrap_err();
+            assert!(e.contains(want), "{action}: {e:?} does not contain {want:?}");
+        }
+    }
+
+    #[test]
+    fn structure_is_validated() {
+        assert_error("", "at least one [[groups]]");
+        assert_error(&"[[groups]]\nname = \"x\"\n".repeat(7), "7 groups");
+        assert_error("[[groups]]\nname = \"\"", "must not be empty");
+        assert_error("[[groups]]\nname = \"x\"\nkeyz = []", "keyz");
+        assert_error(&format!("[[groups]]\nname = \"{}\"", "x".repeat(29)), "limit is 28");
+        let nine = format!("[[groups]]\nname = \"x\"\nkeys = [{}]", "{},".repeat(9));
+        assert_error(&nine, "9 keys");
+        let g = "[[groups]]\nname = \"x\"\n";
+        assert_error(&format!("[device]\nsleep_minutes = 20\n{g}"), "20 is not one of 15, 30, 60");
+        assert_error(&format!("[device]\nrotation = 0\n{g}"), "device.rotation");
+        assert_error("[[groups]\n", "line 1");
+    }
+
+    #[test]
+    fn all_problems_are_reported_together() {
+        let e = Config::parse(
+            "[device]\nrotation = 9\n[[groups]]\nname = \"x\"\n[groups.dials]\nouter_cw = { key = \"nope\" }",
+        )
+        .unwrap_err();
+        assert_eq!(e.0.len(), 2);
+        assert!(e.0[1].contains("dials.outer_cw"));
+    }
+
+    #[test]
+    fn omitted_parts_have_defaults() {
+        let c = Config::parse("[[groups]]\nname = \"x\"").unwrap();
+        assert_eq!(c.preset_previous, Action::Group(GroupTarget::Previous));
+        assert_eq!(c.preset_next, Action::Group(GroupTarget::Next));
+        assert_eq!(c.groups[0].keys, <[Key; KEY_COUNT]>::default());
+    }
+}

@@ -1,0 +1,18 @@
+# Access to the Huion Keydial Remote K40 for the user at the local seat, needed by k40d.
+# Install in /etc/udev/rules.d or /usr/lib/udev/rules.d. The file name must sort before
+# 73-seat-late.rules, which is what acts on the uaccess tag.
+
+ACTION=="remove", GOTO="k40_end"
+
+# String descriptors: vendor mode, battery, sleep time, rotation.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="256c", ATTR{idProduct}=="2002", TAG+="uaccess"
+
+# Vendor reports on interface 0. The interface number and the IDs sit on different parent
+# devices, and one rule can only match a single parent, hence two steps.
+SUBSYSTEM=="hidraw", ATTRS{bInterfaceNumber}=="00", ENV{K40_INTERFACE}="0"
+SUBSYSTEM=="hidraw", ENV{K40_INTERFACE}=="0", ATTRS{idVendor}=="256c", ATTRS{idProduct}=="2002", TAG+="uaccess"
+
+# Virtual keyboard and mouse. static_node applies the tag before the module is loaded.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+
+LABEL="k40_end"
