@@ -61,9 +61,9 @@ RUSTFLAGS="-Clinker=clang -Clink-arg=-fuse-ld=lld" cargo build --release --locke
 sudo install -Dm755 -t /usr/local/bin target/release/{k40d,k40ctl,k40-config}
 sudo install -Dm644 -t /etc/udev/rules.d data/70-k40.rules
 sudo install -Dm644 -t /etc/systemd/user data/k40d.service
-sudo install -Dm644 -t /usr/local/share/applications data/k40-config.desktop
-sudo install -Dm644 -t /usr/local/share/icons/hicolor/scalable/apps data/k40-config.svg
-sudo udevadm control --reload && sudo udevadm trigger
+sudo install -Dm644 -t /usr/local/share/applications data/org.k40.K40Config.desktop
+sudo install -Dm644 -t /usr/local/share/icons/hicolor/scalable/apps data/org.k40.K40Config.svg
+sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 ```
 
 Do not keep both kinds of install: files in `/usr/local/bin`, `/etc/udev/rules.d` and
@@ -77,6 +77,9 @@ Do not keep both kinds of install: files in `/usr/local/bin`, `/etc/udev/rules.d
    systemctl --user daemon-reload
    systemctl --user enable --now k40d
    ```
+
+   Each user who wants to use the remote does this once. With several users logged in, it works
+   for the one at the screen.
 
 2. Connect the remote. With a USB cable, plug it in (unplug and replug it if it was already
    connected during installation). For Bluetooth:
@@ -188,7 +191,7 @@ For more detail, stop the service and run `RUST_LOG=debug k40d` in a terminal.
 The udev rule `70-k40.rules` gives the user logged in at the local seat access to the remote
 and to `/dev/uinput`. It does not apply to SSH sessions.
 
-If the log says it cannot create the virtual input device or cannot open the remote:
+If the log says it cannot open `/dev/uinput` or cannot open the remote:
 
 ```sh
 sudo udevadm control --reload
@@ -197,7 +200,8 @@ sudo udevadm trigger
 ```
 
 Then unplug and replug the remote and run `systemctl --user restart k40d`. If that does not
-help, reboot.
+help, reboot. Without access to `/dev/uinput` the driver stops with exit status 77 and is not
+restarted automatically.
 
 ### Device not found
 

@@ -164,7 +164,8 @@ static-analysis sketch above where they differ.
 
 - Input: the 11 bytes are the USB report without its leading `08`. `sum` is the low byte of
   their sum. Dial reports carry a signed 16-bit delta after the direction byte
-  (`01 01 00` clockwise, `02 ff ff` counter-clockwise).
+  (`01 01 00` clockwise, `02 ff ff` counter-clockwise). Only ±1 has been seen; larger values
+  are taken to mean several detents (I).
 - Query: write `CD <index> 00 00 00 00 00 00`. Index numbers are the USB string indexes.
   The reply's second byte echoes the index instead of the `03` descriptor type:
 
@@ -176,6 +177,7 @@ static-analysis sketch above where they differ.
 | 220 | `06 dc 0f 00 00 00` | Sleep minutes |
 | 222 | `06 de 01 00 00 00` | Rotation |
 | 202 | none | Answered on USB only; over Bluetooth the query is ignored |
+| 218, 219, 221 | not tested | Sleep and rotation steps. `k40d` does not depend on a reply; it reads 220 or 222 again |
 
 - Labels and group names: the same 64-byte `18 ...` packet as USB, written unchanged to
   `FFE2`. Confirmed on the screen.

@@ -25,7 +25,7 @@ use std::{
     time::SystemTime,
 };
 
-use evdev::{Device, EventType, InputEvent};
+use evdev::{BusType, Device, EventType, InputEvent, InputId};
 use k40_proto::{PRODUCT_ID_BLUETOOTH, VENDOR_ID};
 use tokio::{
     sync::watch,
@@ -35,7 +35,7 @@ use tokio::{
 
 use crate::udev::{UdevEvents, OPEN_RETRY};
 
-const BUS_BLUETOOTH: u16 = 5;
+const SYSFS: &str = "/sys/class/input";
 /// Events reported at info level per device; the rest only at debug level.
 const REPORTED_EVENTS: u32 = 20;
 
@@ -60,7 +60,7 @@ async fn hold_all() {
     let mut tasks = JoinSet::new();
     let mut active: HashMap<Id, PathBuf> = HashMap::new();
     loop {
-        for node in nodes(Path::new("/sys/class/input")) {
+        for node in nodes(Path::new(SYSFS)) {
             if !active.values().any(|n| *n == node) {
                 let task = tasks.spawn(keep(node.clone(), udev_event.subscribe()));
                 active.insert(task.id(), node);
@@ -92,7 +92,8 @@ async fn hold_all() {
 async fn keep(node: PathBuf, mut udev_event: watch::Receiver<()>) {
     let mut last_error = String::new();
     while let Err(e) = hold(&node).await {
-        if !node.exists() {
+        // Gone, or the number now belongs to another device.
+        if !announced(Path::new(SYSFS), &node) {
             return;
         }
         // The event of one node makes us look at all of them, including those udev has not
@@ -108,29 +109,50 @@ async fn keep(node: PathBuf, mut udev_event: watch::Receiver<()>) {
     }
 }
 
+fn is_k40(bus: u16, vendor: u16, product: u16) -> bool {
+    (bus, vendor, product) == (BusType::BUS_BLUETOOTH.0, VENDOR_ID, PRODUCT_ID_BLUETOOTH)
+}
+
+/// Whether sysfs says that a node belongs to a Bluetooth K40.
+fn announced(class: &Path, node: &Path) -> bool {
+    let id = |name| {
+        let file = class.join(node.file_name()?).join("device/id").join(name);
+        u16::from_str_radix(fs::read_to_string(file).ok()?.trim(), 16).ok()
+    };
+    let ids = || Some((id("bustype")?, id("vendor")?, id("product")?));
+    ids().is_some_and(|(bus, vendor, product)| is_k40(bus, vendor, product))
+}
+
 /// Event nodes of Bluetooth K40s.
 fn nodes(class: &Path) -> Vec<PathBuf> {
-    let matches = |dir: &Path| {
-        let id = |name| {
-            let text = fs::read_to_string(dir.join("device/id").join(name)).ok()?;
-            u16::from_str_radix(text.trim(), 16).ok()
-        };
-        id("bustype") == Some(BUS_BLUETOOTH)
-            && id("vendor") == Some(VENDOR_ID)
-            && id("product") == Some(PRODUCT_ID_BLUETOOTH)
-    };
     fs::read_dir(class)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("event") && matches(&e.path()))
+        .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
         .map(|e| Path::new("/dev/input").join(e.file_name()))
+        .filter(|node| announced(class, node))
         .collect()
+}
+
+/// Check the device that was actually opened. Node numbers are reused, so it need not be the
+/// one that was found in sysfs.
+fn check_identity(id: InputId) -> io::Result<()> {
+    if is_k40(id.bus_type().0, id.vendor(), id.product()) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "it is another device now ({:04x}:{:04x}:{:04x})",
+        id.bus_type().0,
+        id.vendor(),
+        id.product()
+    )))
 }
 
 /// Grab a node and discard its events. Returns `Ok` once the device is gone.
 async fn hold(node: &Path) -> io::Result<()> {
     let device = Device::open(node)?;
+    check_identity(device.input_id())?;
     let name = device.name().unwrap_or("unnamed device").to_string();
     let mut events = device.into_event_stream()?;
     let result: io::Result<()> = async {
@@ -187,8 +209,23 @@ mod tests {
             }
         }
         let found = nodes(&class);
+        let announced = ["event7", "event8", "event10"].map(|n| announced(&class, Path::new(n)));
         fs::remove_dir_all(&class).unwrap();
         assert_eq!(found, [Path::new("/dev/input/event7")]);
+        assert_eq!(announced, [true, false, false]);
+    }
+
+    #[test]
+    fn another_device_under_the_same_node_is_refused() {
+        let id = |bus, vendor, product| check_identity(InputId::new(bus, vendor, product, 1));
+        assert!(id(BusType::BUS_BLUETOOTH, 0x256c, 0x8251).is_ok());
+        for other in [
+            id(BusType::BUS_USB, 0x256c, 0x8251),
+            id(BusType::BUS_BLUETOOTH, 0x046d, 0x8251),
+            id(BusType::BUS_BLUETOOTH, 0x256c, 0x2002),
+        ] {
+            assert!(other.unwrap_err().to_string().contains("another device"));
+        }
     }
 
     /// With a virtual device that has the IDs of the real one. Run it without k40d running:

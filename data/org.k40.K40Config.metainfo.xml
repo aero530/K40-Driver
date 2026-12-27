@@ -22,7 +22,7 @@
     </p>
   </description>
 
-  <launchable type="desktop-id">k40-config.desktop</launchable>
+  <launchable type="desktop-id">org.k40.K40Config.desktop</launchable>
   <url type="homepage">https://github.com/aero530/K40-Driver</url>
   <url type="bugtracker">https://github.com/aero530/K40-Driver/issues</url>
 

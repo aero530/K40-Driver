@@ -2,7 +2,7 @@
 
 use std::{env, path::Path, process::ExitCode, sync::OnceLock};
 
-use cxx_qt_lib::{QQmlApplicationEngine, QQuickStyle, QString, QUrl};
+use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 use cxx_qt_lib_extras::QApplication;
 use serde::Serialize;
 
@@ -14,6 +14,9 @@ Configuration of the Huion Keydial Remote K40. Needs the k40d daemon.
 For testing:
   --send JSON          carry out a command once the config is loaded; repeatable
   --screenshot FILE    save a picture of the window as PNG, then quit";
+
+/// Desktop file without its extension. Wayland finds the window's icon and name through it.
+const DESKTOP_FILE: &str = "org.k40.K40Config";
 
 const KDE_STYLE: &str = "org.kde.desktop";
 
@@ -67,6 +70,7 @@ fn run() -> ExitCode {
     };
     app.as_mut().set_application_name(&QString::from("k40-config"));
     app.as_mut().set_application_display_name(&QString::from("K40 Configuration"));
+    QGuiApplication::set_desktop_file_name(&QString::from(DESKTOP_FILE));
     app.as_mut().set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
 
     // Respect a style chosen by the user or the distribution.

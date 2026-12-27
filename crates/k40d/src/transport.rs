@@ -42,6 +42,9 @@ pub trait Connector: Send + Sync {
     /// Wait until a device is present and usable, then open it. Called again after the
     /// previous connection failed.
     async fn connect(&self) -> Arc<dyn Transport>;
+
+    /// Close connections that were opened but not handed out yet.
+    fn reset(&self) {}
 }
 
 /// The error for a refused [`Transport::query`].
@@ -92,6 +95,12 @@ impl Connector for PreferredConnector {
             }
         }
     }
+
+    fn reset(&self) {
+        self.ready.lock().unwrap().take();
+        self.preferred.reset();
+        self.other.reset();
+    }
 }
 
 /// A connection that ends once a preferred one is available.
@@ -128,6 +137,14 @@ impl Transport for Replaceable {
 
 /// A task that ends with its owner.
 pub(crate) struct AbortOnDrop(pub JoinHandle<()>);
+
+impl AbortOnDrop {
+    /// Returns once the task has ended and everything it owned is dropped.
+    pub async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

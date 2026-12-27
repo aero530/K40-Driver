@@ -33,7 +33,7 @@ jobs:
         run: cargo test --locked -p k40-config --no-default-features
       - name: Validate desktop and AppStream files
         run: |
-          desktop-file-validate data/k40-config.desktop
+          desktop-file-validate data/org.k40.K40Config.desktop
           appstreamcli validate --no-net data/org.k40.K40Config.metainfo.xml
 
   rpmlint:

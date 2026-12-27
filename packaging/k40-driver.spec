@@ -45,6 +45,9 @@ BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
 
 %{?systemd_requires}
+Requires:       systemd-udev
+Requires(post): systemd-udev
+Requires(post): kmod
 Recommends:     bluez
 Recommends:     kf6-qqc2-desktop-style
 
@@ -81,12 +84,12 @@ install -Dpm0755 -t %{buildroot}%{_bindir} \
     target/release/k40d target/release/k40ctl target/release/k40-config
 install -Dpm0644 -t %{buildroot}%{_udevrulesdir} data/70-k40.rules
 install -Dpm0644 -t %{buildroot}%{_userunitdir} data/k40d.service
-install -Dpm0644 -t %{buildroot}%{_datadir}/applications data/k40-config.desktop
-install -Dpm0644 -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps data/k40-config.svg
+install -Dpm0644 -t %{buildroot}%{_datadir}/applications data/org.k40.K40Config.desktop
+install -Dpm0644 -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps data/org.k40.K40Config.svg
 install -Dpm0644 -t %{buildroot}%{_metainfodir} data/org.k40.K40Config.metainfo.xml
 
 %check
-desktop-file-validate %{buildroot}%{_datadir}/applications/k40-config.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/org.k40.K40Config.desktop
 appstreamcli validate --no-net %{buildroot}%{_metainfodir}/org.k40.K40Config.metainfo.xml
 export RUSTFLAGS='%{k40_rustflags}'
 cargo test --release --locked %{?with_vendor:--offline} -p k40-proto -p k40d -p k40ctl
@@ -95,6 +98,13 @@ cargo test --release --locked %{?with_vendor:--offline} -p k40-config --no-defau
 
 %post
 %systemd_user_post k40d.service
+# Apply the rules to what is already there, so that no restart or replugging is
+# needed. At boot, udev applies them to /dev/uinput before the module is loaded.
+udevadm control --reload >/dev/null 2>&1 || :
+modprobe uinput >/dev/null 2>&1 || :
+udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || :
+udevadm trigger --subsystem-match=usb --attr-match=idVendor=256c --attr-match=idProduct=2002 >/dev/null 2>&1 || :
+udevadm trigger --subsystem-match=hidraw --subsystem-match=input >/dev/null 2>&1 || :
 
 %preun
 %systemd_user_preun k40d.service
@@ -110,8 +120,8 @@ cargo test --release --locked %{?with_vendor:--offline} -p k40-config --no-defau
 %{_bindir}/k40-config
 %{_udevrulesdir}/70-k40.rules
 %{_userunitdir}/k40d.service
-%{_datadir}/applications/k40-config.desktop
-%{_datadir}/icons/hicolor/scalable/apps/k40-config.svg
+%{_datadir}/applications/org.k40.K40Config.desktop
+%{_datadir}/icons/hicolor/scalable/apps/org.k40.K40Config.svg
 %{_metainfodir}/org.k40.K40Config.metainfo.xml
 
 %changelog

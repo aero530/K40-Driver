@@ -9,7 +9,7 @@ use std::{io, sync::Arc, time::Duration};
 use k40_proto::{parse_string, parse_value, string_index as index};
 use tokio::{
     sync::watch,
-    time::{sleep, sleep_until, Instant},
+    time::{sleep, sleep_until, timeout, Instant},
 };
 
 use crate::{
@@ -25,6 +25,8 @@ const WRITE_GAP: Duration = Duration::from_millis(100);
 const BATTERY_INTERVAL: Duration = Duration::from_secs(180);
 /// Full cycles are 3 sleep times and 4 rotations; allow a little more, then give up.
 const MAX_STEPS: usize = 6;
+/// Longest wait for the answer to a step. Nothing depends on getting one.
+const STEP_WAIT: Duration = Duration::from_millis(300);
 const REFRESH_ATTEMPTS: u32 = 3;
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -201,10 +203,13 @@ async fn step_to(
             )));
         }
         steps += 1;
-        // It may have happened even if this fails.
         now = None;
-        if let Err(e) = t.query(step(value)).await {
-            break Err(e);
+        // Whether it worked shows when the value is read again, so a step that is carried out
+        // but never answered is fine.
+        match timeout(STEP_WAIT, t.query(step(value))).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => log::debug!("step from {value}: {e}"),
+            Err(_) => log::debug!("step from {value} not answered"),
         }
         sleep(WRITE_GAP).await;
     };

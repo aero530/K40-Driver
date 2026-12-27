@@ -33,19 +33,21 @@
 //!
 //! Signals sent for every physical input whatever it is bound to:
 //! - `Button(s control, b pressed)`: `key1` to `key8`, `previous`, `next`
-//! - `Dial(s dial, s direction)`: `inner` or `outer`; `cw` or `ccw`
+//! - `Dial(s dial, s direction)`: `inner` or `outer`; `cw` or `ccw`. Sent once per detent.
 
 use k40_proto::{Direction, Event, BIT_PRESET_NEXT, BIT_PRESET_PREVIOUS, KEY_COUNT};
 use tokio::sync::{mpsc, oneshot, watch};
 use zbus::{
     fdo::{self, RequestNameFlags},
     object_server::SignalEmitter,
+    zvariant::OwnedObjectPath,
     Connection,
 };
 
 use crate::{
     config::GroupTarget,
     daemon::{Command, CommandError, Outputs},
+    engine::MAX_DIAL_STEPS,
     worker::Status,
 };
 
@@ -277,7 +279,7 @@ async fn forward(connection: &Connection, mut outputs: Outputs) -> zbus::Result<
                     }
                     mask = new;
                 }
-                Some(Event::Dial { dial, direction }) => {
+                Some(Event::Dial { dial, direction, steps }) => {
                     let dial = match dial {
                         k40_proto::Dial::Inner => "inner",
                         k40_proto::Dial::OuterRing => "outer",
@@ -286,7 +288,9 @@ async fn forward(connection: &Connection, mut outputs: Outputs) -> zbus::Result<
                         Direction::Clockwise => "cw",
                         Direction::CounterClockwise => "ccw",
                     };
-                    Service::dial(emitter, dial, direction).await?;
+                    for _ in 0..steps.clamp(1, MAX_DIAL_STEPS) {
+                        Service::dial(emitter, dial, direction).await?;
+                    }
                 }
             },
             changed = outputs.status.changed() => {
@@ -338,7 +342,7 @@ fn controls() -> impl Iterator<Item = (u32, String)> {
         .chain([(BIT_PRESET_PREVIOUS, "previous".into()), (BIT_PRESET_NEXT, "next".into())])
 }
 
-/// The part of logind that announces suspend and resume.
+/// The part of logind that announces suspend and resume, and knows the seats.
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Manager",
     default_service = "org.freedesktop.login1",
@@ -349,6 +353,31 @@ pub trait Logind {
     /// `start` is true before suspending and false after resuming.
     #[zbus(signal)]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+
+    fn get_seat(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
+}
+
+/// A screen, keyboard and mouse that sessions take turns in using.
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Seat",
+    default_service = "org.freedesktop.login1",
+    gen_blocking = false
+)]
+pub trait Seat {
+    /// ID and object of the session in front; empty and `/` if there is none.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn active_session(&self) -> zbus::Result<(String, OwnedObjectPath)>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Session",
+    default_service = "org.freedesktop.login1",
+    gen_blocking = false
+)]
+pub trait Session {
+    /// User ID and object of the owner.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn user(&self) -> zbus::Result<(u32, OwnedObjectPath)>;
 }
 
 #[cfg(all(test, unix))]
@@ -392,7 +421,8 @@ mod tests {
         std::fs::write(&path, CONFIG).unwrap();
         let (daemon, outputs) = Daemon::new(path.clone(), CONFIG, Nowhere);
         let (commands, commands_rx) = mpsc::channel(4);
-        tokio::spawn(daemon.run(Arc::new(Nowhere), commands_rx));
+        let active = watch::Sender::new(true);
+        tokio::spawn(daemon.run(Arc::new(Nowhere), commands_rx, active.subscribe()));
 
         // Both ends talk to each other directly, without a bus.
         let (ours, theirs) = UnixStream::pair().unwrap();

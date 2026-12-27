@@ -16,6 +16,8 @@ const MACRO_GAP: Duration = Duration::from_millis(10);
 /// Macro steps that may wait at once. Spinning a dial bound to a slow macro would otherwise
 /// queue up output for minutes.
 const MACRO_QUEUE_LIMIT: usize = 256;
+/// Most times a dial action is repeated for one event, whatever step count the device claims.
+pub const MAX_DIAL_STEPS: u16 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
@@ -67,10 +69,10 @@ impl<S: Sink> Engine<S> {
         self.active
     }
 
-    /// Swap the config. Everything held is let go of. The buttons still count as pressed, so
+    /// Swap the config. Everything held is let go of and waiting macro steps are dropped. The buttons still count as pressed, so
     /// they do nothing under the new config until pressed again.
     pub fn set_config(&mut self, config: Config) {
-        self.release_held();
+        self.stop_output();
         self.active = self.active.min(config.groups.len() - 1);
         self.config = config;
     }
@@ -101,7 +103,7 @@ impl<S: Sink> Engine<S> {
                 }
                 changed
             }
-            Event::Dial { dial, direction } => {
+            Event::Dial { dial, direction, steps } => {
                 let group = &self.config.groups[self.active];
                 let action = match (dial, direction) {
                     (Dial::OuterRing, Direction::Clockwise) => &group.outer_cw,
@@ -109,13 +111,18 @@ impl<S: Sink> Engine<S> {
                     (Dial::Inner, Direction::Clockwise) => &group.inner_cw,
                     (Dial::Inner, Direction::CounterClockwise) => &group.inner_ccw,
                 };
-                match action.clone() {
-                    Action::Hold(codes) => {
-                        self.tap(&codes);
-                        false
+                // Taken once: if it switches the group, the remaining steps still belong to it.
+                let action = action.clone();
+                let before = self.active;
+                for _ in 0..steps.clamp(1, MAX_DIAL_STEPS) {
+                    match &action {
+                        Action::Hold(codes) => self.tap(codes),
+                        other => {
+                            self.trigger(other.clone(), now);
+                        }
                     }
-                    other => self.trigger(other, now),
                 }
+                self.active != before
             }
         }
     }
@@ -191,13 +198,16 @@ impl<S: Sink> Engine<S> {
         }
     }
 
-    /// Let go of everything, for when key-up events can no longer be expected.
+    /// Let go of everything and forget waiting macro steps, for when key-up events can no
+    /// longer be expected.
     pub fn release_all(&mut self) {
         self.mask = 0;
-        self.release_held();
+        self.stop_output();
     }
 
-    fn release_held(&mut self) {
+    fn stop_output(&mut self) {
+        self.macro_steps.clear();
+        self.macro_due = None;
         for bit in 0..u32::BITS {
             self.release_button(bit);
         }
@@ -305,7 +315,10 @@ mod tests {
             self.handle(Event::Buttons(mask), Instant::now())
         }
         fn turn(&mut self, dial: Dial, direction: Direction) -> bool {
-            self.handle(Event::Dial { dial, direction }, Instant::now())
+            self.turn_by(dial, direction, 1)
+        }
+        fn turn_by(&mut self, dial: Dial, direction: Direction, steps: u16) -> bool {
+            self.handle(Event::Dial { dial, direction, steps }, Instant::now())
         }
         fn take(&mut self) -> Vec<Output> {
             std::mem::take(&mut self.sink.0)
@@ -413,6 +426,27 @@ mod tests {
     }
 
     #[test]
+    fn dial_action_is_repeated_for_each_step() {
+        let mut e = engine();
+        let scroll = Output::Scroll { axis: Axis::Vertical, amount: -1 };
+        e.turn_by(Dial::OuterRing, Direction::Clockwise, 3);
+        assert_eq!(e.take(), [scroll; 3]);
+        e.turn_by(Dial::OuterRing, Direction::Clockwise, u16::MAX);
+        assert_eq!(e.take(), [scroll; MAX_DIAL_STEPS as usize]);
+        e.turn_by(Dial::Inner, Direction::Clockwise, 2);
+        assert_eq!(e.take(), [down(CTRL), down(C), up(C), up(CTRL)].repeat(2));
+
+        // Two groups back from the first of three.
+        assert!(e.turn_by(Dial::Inner, Direction::CounterClockwise, 1));
+        assert_eq!(e.active(), 2);
+        e.switch_group(GroupTarget::Index(0));
+        assert!(e.turn_by(Dial::Inner, Direction::CounterClockwise, 2));
+        assert_eq!(e.active(), 1);
+        e.switch_group(GroupTarget::Index(0));
+        assert!(!e.turn_by(Dial::Inner, Direction::CounterClockwise, 3), "once around");
+    }
+
+    #[test]
     fn scroll_and_mouse_keys() {
         let mut e = engine();
         e.buttons(key(5) | key(6));
@@ -442,6 +476,31 @@ mod tests {
         assert_eq!(e.take(), [down(Z), up(Z)]);
         e.poll(t0 + ms(70));
         assert_eq!(e.deadline(), None);
+    }
+
+    #[test]
+    fn waiting_macro_steps_are_dropped() {
+        let later = Duration::from_secs(60);
+        for stop in [
+            Engine::release_all,
+            |e: &mut Engine<Recorder>| e.set_config(engine().config),
+        ] {
+            let mut e = engine();
+            let t0 = Instant::now();
+            e.handle(Event::Buttons(key(3)), t0);
+            e.take();
+            stop(&mut e);
+            assert_eq!(e.deadline(), None);
+            e.poll(t0 + later);
+            assert_eq!(e.take(), []);
+            // The next macro runs from its start.
+            e.handle(Event::Buttons(0), t0 + later);
+            e.handle(Event::Buttons(key(3)), t0 + later);
+            assert_eq!(e.take(), [down(CTRL), down(C), up(C), up(CTRL)]);
+            e.poll(t0 + later + Duration::from_millis(10));
+            e.poll(t0 + later + Duration::from_millis(60));
+            assert_eq!(e.take(), [down(Z), up(Z)]);
+        }
     }
 
     #[test]

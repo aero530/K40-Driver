@@ -52,6 +52,8 @@ struct DeviceState {
     battery: u8,
     query_time: Duration,
     failing_writes: u32,
+    /// Steps are carried out but never answered.
+    silent_steps: bool,
 }
 
 /// Milliseconds since the start of the test.
@@ -95,27 +97,36 @@ impl Transport for FakeDevice {
     async fn query(&self, i: u8) -> io::Result<Vec<u8>> {
         let time = self.state.lock().unwrap().query_time;
         sleep(time).await;
-        let mut s = self.state.lock().unwrap();
-        s.sent.push((self.start.elapsed().as_millis(), Sent::Query(i)));
-        const SLEEP: [u8; 3] = [15, 30, 60];
-        let at = SLEEP.iter().position(|v| *v == s.sleep).unwrap();
-        let value = match i {
-            index::FIRMWARE => return Ok(vec![6, 3, b'F', 0, b'W', 0]),
-            index::BATTERY => s.battery,
-            index::SLEEP_GET => s.sleep,
-            index::SLEEP_STEP_UP | index::SLEEP_STEP_DOWN => {
-                if !s.sleep_stuck {
-                    s.sleep = SLEEP[if i == index::SLEEP_STEP_UP { at + 1 } else { at - 1 }];
+        let (value, silent) = {
+            let mut s = self.state.lock().unwrap();
+            s.sent.push((self.start.elapsed().as_millis(), Sent::Query(i)));
+            const SLEEP: [u8; 3] = [15, 30, 60];
+            let at = SLEEP.iter().position(|v| *v == s.sleep).unwrap();
+            let value = match i {
+                index::FIRMWARE => return Ok(vec![6, 3, b'F', 0, b'W', 0]),
+                index::BATTERY => s.battery,
+                index::SLEEP_GET => s.sleep,
+                index::SLEEP_STEP_UP | index::SLEEP_STEP_DOWN => {
+                    if !s.sleep_stuck {
+                        s.sleep = SLEEP[if i == index::SLEEP_STEP_UP { at + 1 } else { at - 1 }];
+                    }
+                    1
                 }
-                1
-            }
-            index::ROTATION_GET => s.rotation,
-            index::ROTATION_STEP => {
-                s.rotation = s.rotation % 4 + 1;
-                1
-            }
-            _ => 1,
+                index::ROTATION_GET => s.rotation,
+                index::ROTATION_STEP => {
+                    s.rotation = s.rotation % 4 + 1;
+                    1
+                }
+                _ => 1,
+            };
+            let step =
+                matches!(i, index::SLEEP_STEP_UP | index::SLEEP_STEP_DOWN | index::ROTATION_STEP);
+            (value, s.silent_steps && step)
         };
+        if silent {
+            sleep(Duration::from_secs(2)).await;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         Ok(vec![6, 3, value, 0, 0, 0])
     }
 }
@@ -153,6 +164,8 @@ struct Rig {
     commands: mpsc::Sender<Command>,
     outputs: Outputs,
     grab_input: watch::Receiver<bool>,
+    /// Stands in for logind.
+    in_front: Option<watch::Sender<bool>>,
     recorder: Recorder,
     path: PathBuf,
 }
@@ -165,6 +178,10 @@ impl Drop for Rig {
 
 impl Rig {
     fn new(test: &str, config: &str) -> Self {
+        Self::with_session(test, config, true)
+    }
+
+    fn with_session(test: &str, config: &str, in_front: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("k40d-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
@@ -179,7 +196,8 @@ impl Rig {
             Arc::new(FakeConnector(AsyncMutex::new(connector))),
             Arc::new(FakeConnector(AsyncMutex::new(other))),
         ));
-        tokio::spawn(daemon.run(connector, commands_rx));
+        let in_front = watch::Sender::new(in_front);
+        tokio::spawn(daemon.run(connector, commands_rx, in_front.subscribe()));
         let state = DeviceState { sleep: 60, rotation: 1, battery: 80, ..Default::default() };
         Rig {
             start: Instant::now(),
@@ -190,6 +208,7 @@ impl Rig {
             commands,
             outputs,
             grab_input,
+            in_front: Some(in_front),
             recorder,
             path,
         }
@@ -210,6 +229,11 @@ impl Rig {
             events: AsyncMutex::new(rx),
         };
         (tx, Arc::new(device))
+    }
+
+    async fn set_in_front(&self, in_front: bool) {
+        self.in_front.as_ref().unwrap().send_replace(in_front);
+        sleep(Duration::from_millis(1)).await;
     }
 
     async fn buttons(&self, mask: u32) {
@@ -396,6 +420,27 @@ async fn settings_are_stepped_to_the_wanted_value() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn settings_are_stepped_even_if_steps_are_not_answered() {
+    let mut rig = Rig::new("silent", CONFIG);
+    {
+        let mut s = rig.state.lock().unwrap();
+        s.sleep = 15;
+        s.rotation = 2;
+        s.silent_steps = true;
+    }
+    rig.connect().await;
+    settle().await;
+    let status = rig.outputs.status.borrow().clone();
+    assert_eq!((status.sleep_minutes, status.rotation), (Some(60), Some(1)));
+    let sent = rig.take_sent();
+    let steps = |i| sent.iter().filter(|(_, q)| *q == Sent::Query(i)).count();
+    assert_eq!((steps(index::SLEEP_STEP_UP), steps(index::ROTATION_STEP)), (2, 3));
+    // Five steps without an answer must not hold up the labels for long.
+    let name = sent.iter().find(|(_, s)| matches!(s, Sent::Name(..))).unwrap();
+    assert!(name.0 < 3000, "{name:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn unset_settings_are_read_but_left_alone() {
     let mut rig = Rig::new("unset", "[[groups]]\nname = \"One\"\n");
     {
@@ -568,4 +613,86 @@ async fn usb_takes_over_from_bluetooth_and_back() {
     rig.events = None;
     settle().await;
     assert_eq!(rig.outputs.status.borrow().transport, "bluetooth");
+}
+
+#[tokio::test(start_paused = true)]
+async fn everything_is_let_go_of_while_another_session_is_in_front() {
+    let config = CONFIG.replace(
+        r#"{ label = "a2" }"#,
+        r#"{ label = "a2", action = { macro = ["b", 500, "b"] } }"#,
+    );
+    let mut rig = Rig::new("session", &config);
+    rig.connect().await;
+    settle().await;
+    rig.buttons(1).await;
+    rig.buttons(1 | 2).await;
+    assert_eq!(rig.take_output(), [key(30, true), key(48, true), key(48, false)]);
+    rig.take_sent();
+
+    rig.set_in_front(false).await;
+    assert_eq!(rig.take_output(), [key(30, false)]);
+    assert!(rig.events.as_ref().unwrap().is_closed(), "the connection is still open");
+    assert!(!*rig.grab_input.borrow());
+    assert!(!rig.outputs.status.borrow().connected);
+
+    // A device that turns up now is left for the other user, and nothing is typed or written.
+    rig.connect().await;
+    rig.request(Command::Reload).await.unwrap();
+    rig.request(|r| Command::SwitchGroup(GroupTarget::Next, r)).await.unwrap();
+    assert!(rig.commands.send(Command::Resume).await.is_ok());
+    settle().await;
+    assert!(!*rig.grab_input.borrow(), "a reload must not bring the grab back");
+    assert!(!rig.outputs.status.borrow().connected);
+    assert_eq!((rig.take_output(), rig.take_sent()), (vec![], vec![]));
+
+    rig.set_in_front(true).await;
+    assert!(*rig.grab_input.borrow());
+    settle().await;
+    assert!(rig.outputs.status.borrow().connected);
+    assert!(kinds(&rig.take_sent()).ends_with(&full_refresh(2, "Two", &["b1"])));
+    rig.buttons(1).await;
+    assert_eq!(rig.take_output(), [key(48, true)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn started_in_the_background() {
+    let mut rig = Rig::with_session("background", CONFIG, false);
+    rig.connect().await;
+    settle().await;
+    assert!(!*rig.grab_input.borrow());
+    assert_eq!(rig.take_sent(), []);
+    rig.set_in_front(true).await;
+    settle().await;
+    assert!(rig.outputs.status.borrow().connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn works_without_session_tracking() {
+    let mut rig = Rig::new("untracked", CONFIG);
+    rig.in_front = None;
+    rig.connect().await;
+    settle().await;
+    rig.buttons(1).await;
+    assert_eq!(rig.take_output(), [key(30, true)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn connection_waiting_to_take_over_is_closed_by_reset() {
+    let rig = Rig::new("waiting", CONFIG);
+    let (plug, preferred) = mpsc::channel(1);
+    let (plug_other, other) = mpsc::channel(1);
+    let connector = PreferredConnector::new(
+        Arc::new(FakeConnector(AsyncMutex::new(preferred))),
+        Arc::new(FakeConnector(AsyncMutex::new(other))),
+    );
+    let (_bluetooth, device) = rig.device("bluetooth");
+    assert!(plug_other.send(device).await.is_ok());
+    let in_use = connector.connect().await;
+    let (usb, device) = rig.device("usb");
+    assert!(plug.send(device).await.is_ok());
+    settle().await;
+    drop(in_use);
+    assert!(!usb.is_closed());
+    connector.reset();
+    assert!(usb.is_closed());
 }

@@ -72,6 +72,8 @@ pub struct Daemon<S> {
     config_path: PathBuf,
     want: watch::Sender<Want>,
     grab_input: watch::Sender<bool>,
+    /// Whether the user is at the screen, see [`Daemon::run`].
+    in_front: bool,
     status: watch::Sender<Status>,
     raw: mpsc::Sender<Event>,
 }
@@ -107,7 +109,15 @@ impl<S: Sink> Daemon<S> {
         let (status, status_rx) = watch::channel(Status { config_error, ..Status::default() });
         let (raw, raw_rx) = mpsc::channel(256);
         let want = watch::Sender::new(want);
-        let daemon = Daemon { engine, config_path, want, grab_input, status, raw };
+        let daemon = Daemon {
+            engine,
+            config_path,
+            want,
+            grab_input,
+            in_front: true,
+            status,
+            raw,
+        };
         daemon.publish_groups();
         (daemon, Outputs { status: status_rx, raw: raw_rx })
     }
@@ -119,18 +129,53 @@ impl<S: Sink> Daemon<S> {
     }
 
     /// Run until [`Command::Shutdown`] or until all command senders are gone.
+    ///
+    /// While `in_front` is false another user is at the screen. The device is theirs then, and
+    /// any output would end up in their session, so the daemon lets go of everything and waits.
+    /// If the sender is dropped the last value stays in force.
     pub async fn run(
         mut self,
         connector: Arc<dyn Connector>,
         mut commands: mpsc::Receiver<Command>,
+        mut in_front: watch::Receiver<bool>,
     ) {
-        let (device_tx, mut device) = mpsc::channel(256);
-        let _pump = AbortOnDrop(tokio::spawn(pump(connector, device_tx)));
-        let mut _worker = None;
+        let start = || {
+            let (to, device) = mpsc::channel(256);
+            (AbortOnDrop(tokio::spawn(pump(connector.clone(), to))), device)
+        };
+        self.set_in_front(*in_front.borrow_and_update());
+        let mut link = self.in_front.then(start);
+        let mut worker: Option<AbortOnDrop> = None;
+        let mut session_known = true;
         loop {
             let deadline = self.engine.deadline();
             tokio::select! {
-                Some(message) = device.recv() => match message {
+                changed = in_front.changed(), if session_known => {
+                    session_known = changed.is_ok();
+                    let now = *in_front.borrow_and_update();
+                    if now == self.in_front {
+                        continue;
+                    }
+                    self.set_in_front(now);
+                    if now {
+                        log::info!("this session is in front again, looking for the K40");
+                        link = Some(start());
+                        continue;
+                    }
+                    log::info!("another session is in front, letting go of the K40");
+                    self.release_all();
+                    // Wait for the tasks, so that the connection is closed for certain.
+                    if let Some(worker) = worker.take() {
+                        worker.stop().await;
+                    }
+                    if let Some((pump, device)) = link.take() {
+                        drop(device);
+                        pump.stop().await;
+                    }
+                    connector.reset();
+                    self.disconnected();
+                }
+                Some(message) = next(&mut link) => match message {
                     FromDevice::Connected(transport) => {
                         let kind = transport.kind();
                         log::info!("K40 connected over {kind}");
@@ -138,7 +183,7 @@ impl<S: Sink> Daemon<S> {
                             s.connected = true;
                             s.transport = kind.into();
                         });
-                        _worker = Some(AbortOnDrop(tokio::spawn(worker::run(
+                        worker = Some(AbortOnDrop(tokio::spawn(worker::run(
                             transport,
                             self.want.subscribe(),
                             self.status.clone(),
@@ -146,16 +191,9 @@ impl<S: Sink> Daemon<S> {
                     }
                     FromDevice::Event(event) => self.device_event(event),
                     FromDevice::Disconnected => {
-                        _worker = None;
+                        worker = None;
                         self.release_all();
-                        self.status.send_modify(|s| {
-                            s.connected = false;
-                            s.transport.clear();
-                            s.firmware.clear();
-                            s.battery = None;
-                            s.sleep_minutes = None;
-                            s.rotation = None;
-                        });
+                        self.disconnected();
                     }
                 },
                 command = commands.recv() => match command {
@@ -167,6 +205,26 @@ impl<S: Sink> Daemon<S> {
             }
         }
         self.release_all();
+    }
+
+    fn disconnected(&self) {
+        self.status.send_modify(|s| {
+            s.connected = false;
+            s.transport.clear();
+            s.firmware.clear();
+            s.battery = None;
+            s.sleep_minutes = None;
+            s.rotation = None;
+        });
+    }
+
+    fn set_in_front(&mut self, in_front: bool) {
+        self.in_front = in_front;
+        self.update_grab();
+    }
+
+    fn update_grab(&self) {
+        self.grab_input.send_replace(self.in_front && self.engine.config().bluetooth.grab_input);
     }
 
     fn device_event(&mut self, event: Event) {
@@ -242,8 +300,8 @@ impl<S: Sink> Daemon<S> {
     }
 
     fn apply(&mut self, config: Config) {
-        self.grab_input.send_replace(config.bluetooth.grab_input);
         self.engine.set_config(config);
+        self.update_grab();
         self.status.send_modify(|s| {
             s.config_error.clear();
             s.config_changes += 1;
@@ -271,6 +329,14 @@ impl<S: Sink> Daemon<S> {
             s.active_group = self.engine.active() as u32 + 1;
             s.group_names = self.engine.config().groups.iter().map(|g| g.name.clone()).collect();
         });
+    }
+}
+
+/// The next message from the device, if it is being looked for at all.
+async fn next(link: &mut Option<(AbortOnDrop, mpsc::Receiver<FromDevice>)>) -> Option<FromDevice> {
+    match link {
+        Some((_, device)) => device.recv().await,
+        None => std::future::pending().await,
     }
 }
 

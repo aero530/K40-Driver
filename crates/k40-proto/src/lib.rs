@@ -83,8 +83,9 @@ pub enum Event {
     /// Full button state; zero means all released. Bits 0-7 are keys 1-8 (odd keys in the
     /// left column, even in the right), bit 12 is preset-previous, bit 13 preset-next.
     Buttons(u32),
-    /// One detent of rotation.
-    Dial { dial: Dial, direction: Direction },
+    /// Rotation by `steps` detents, at least 1. USB sends one report per detent; a Bluetooth
+    /// report can stand for several.
+    Dial { dial: Dial, direction: Direction, steps: u16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +122,12 @@ pub fn parse_input(report: &[u8]) -> Result<Event, ParseError> {
                 2 => Direction::CounterClockwise,
                 v => return Err(ParseError::BadField { offset: 5, value: v }),
             };
-            Ok(Event::Dial { dial, direction })
+            // Signed, with the same meaning as the direction. Only filled in over Bluetooth.
+            let delta = match report.get(6..8) {
+                Some(&[low, high]) => i16::from_le_bytes([low, high]),
+                _ => 0,
+            };
+            Ok(Event::Dial { dial, direction, steps: delta.unsigned_abs().max(1) })
         }
         t => Err(ParseError::UnknownType(t)),
     }
@@ -200,11 +206,20 @@ mod tests {
     fn dials() {
         assert_eq!(
             parse_input(&hex("08f101020001000000000000")),
-            Ok(Event::Dial { dial: Dial::OuterRing, direction: Direction::Clockwise })
+            Ok(Event::Dial { dial: Dial::OuterRing, direction: Direction::Clockwise, steps: 1 })
         );
         assert_eq!(
             parse_input(&hex("08f101010002000000000000")),
-            Ok(Event::Dial { dial: Dial::Inner, direction: Direction::CounterClockwise })
+            Ok(Event::Dial {
+                dial: Dial::Inner,
+                direction: Direction::CounterClockwise,
+                steps: 1
+            })
+        );
+        // Shorter than any report seen, but it has all that is needed.
+        assert_eq!(
+            parse_input(&hex("08f10101000100")),
+            Ok(Event::Dial { dial: Dial::Inner, direction: Direction::Clockwise, steps: 1 })
         );
     }
 

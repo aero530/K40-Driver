@@ -75,13 +75,32 @@ mod tests {
         );
         assert_eq!(
             parse_notification(&hex("5554f101010001010000000000f5")),
-            Ok(Event::Dial { dial: Dial::Inner, direction: Direction::Clockwise })
+            Ok(Event::Dial { dial: Dial::Inner, direction: Direction::Clockwise, steps: 1 })
         );
         // The delta is negative and the sum overflows a byte.
         assert_eq!(
             parse_notification(&hex("5554f101020002ffff00000000f4")),
-            Ok(Event::Dial { dial: Dial::OuterRing, direction: Direction::CounterClockwise })
+            Ok(Event::Dial {
+                dial: Dial::OuterRing,
+                direction: Direction::CounterClockwise,
+                steps: 1
+            })
         );
+    }
+
+    // Constructed: no report with more than one step has been recorded.
+    #[test]
+    fn dial_steps() {
+        for (frame, direction, steps) in [
+            ("5554f101010001030000000000f7", Direction::Clockwise, 3),
+            ("5554f101010002fdff00000000f1", Direction::CounterClockwise, 3),
+            ("5554f10101000200800000000075", Direction::CounterClockwise, 0x8000),
+        ] {
+            assert_eq!(
+                parse_notification(&hex(frame)),
+                Ok(Event::Dial { dial: Dial::Inner, direction, steps })
+            );
+        }
     }
 
     #[test]

@@ -5,8 +5,8 @@ async fn main() -> std::process::ExitCode {
     match linux::run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            log::error!("{e}");
-            std::process::ExitCode::FAILURE
+            log::error!("{}", e.message);
+            e.code.into()
         }
     }
 }
@@ -19,7 +19,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{env, path::PathBuf, sync::Arc};
+    use std::{env, io, path::PathBuf, sync::Arc, time::Duration};
 
     use futures_util::StreamExt;
     use k40d::{
@@ -27,14 +27,15 @@ mod linux {
         config,
         daemon::{Command, Daemon},
         dbus::{self, LogindProxy},
-        grab,
+        grab, session,
         transport::PreferredConnector,
         uinput::UinputSink,
         usb::UsbConnector,
     };
     use tokio::{
         signal::unix::{signal, SignalKind},
-        sync::{mpsc, oneshot},
+        sync::{mpsc, oneshot, watch},
+        time::sleep,
     };
     use zbus::Connection;
 
@@ -45,13 +46,34 @@ Driver daemon for the Huion Keydial Remote K40. The config file defaults to
 $XDG_CONFIG_HOME/k40/config.toml and is created on first run.
 Set RUST_LOG=debug (or trace, for every device event) for more output.";
 
-    pub async fn run() -> Result<(), String> {
+    // Exit codes that systemd must not answer with a restart, see RestartPreventExitStatus in
+    // k40d.service. The numbers are from sysexits.h, for which systemd has names.
+    /// EX_UNAVAILABLE
+    const ALREADY_RUNNING: u8 = 69;
+    /// EX_NOPERM
+    const NO_UINPUT: u8 = 77;
+
+    /// Permissions on a freshly started session can lag behind the session itself.
+    const UINPUT_ATTEMPTS: u32 = 10;
+    const UINPUT_RETRY: Duration = Duration::from_secs(1);
+
+    pub struct Failure {
+        pub code: u8,
+        pub message: String,
+    }
+
+    impl From<String> for Failure {
+        fn from(message: String) -> Self {
+            Failure { code: 1, message }
+        }
+    }
+
+    pub async fn run() -> Result<(), Failure> {
         let Some(path) = config_path()? else { return Ok(()) };
         let text = config::read_or_create(&path)
             .map_err(|e| format!("cannot read or create {}: {e}", path.display()))?;
-        let sink = UinputSink::new().map_err(|e| {
-            format!("cannot create the virtual input device, is 70-k40.rules installed? {e}")
-        })?;
+        let in_front = session::in_front().await;
+        let sink = open_uinput(&in_front).await?;
         let (daemon, outputs) = Daemon::new(path, &text, sink);
         let (commands, commands_rx) = mpsc::channel(16);
 
@@ -59,7 +81,14 @@ Set RUST_LOG=debug (or trace, for every device event) for more output.";
         let _session = match Connection::session().await {
             Ok(connection) => {
                 match dbus::serve(&connection, commands.clone(), outputs).await {
-                    Err(zbus::Error::NameTaken) => return Err("k40d is already running".into()),
+                    Err(zbus::Error::NameTaken) => {
+                        return Err(Failure {
+                            code: ALREADY_RUNNING,
+                            message: "k40d is already running. To replace it, stop it first: \
+                                      systemctl --user stop k40d"
+                                .into(),
+                        })
+                    }
                     other => other.map_err(|e| format!("cannot publish the D-Bus API: {e}"))?,
                 }
                 Some(connection)
@@ -79,8 +108,40 @@ Set RUST_LOG=debug (or trace, for every device event) for more output.";
         tokio::spawn(grab::run(daemon.grab_input()));
         let connector =
             PreferredConnector::new(Arc::new(UsbConnector::new()), Arc::new(BluezConnector));
-        daemon.run(Arc::new(connector), commands_rx).await;
+        daemon.run(Arc::new(connector), commands_rx, in_front).await;
         Ok(())
+    }
+
+    async fn open_uinput(in_front: &watch::Receiver<bool>) -> Result<UinputSink, Failure> {
+        let mut attempt = 1;
+        let e = loop {
+            match UinputSink::new() {
+                Ok(sink) => return Ok(sink),
+                Err(e) if attempt == UINPUT_ATTEMPTS => break e,
+                Err(e) => log::debug!("cannot open /dev/uinput yet: {e}"),
+            }
+            attempt += 1;
+            sleep(UINPUT_RETRY).await;
+        };
+        let lasting = matches!(
+            e.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+        ) || e.raw_os_error() == Some(libc::ENODEV);
+        if lasting && !*in_front.borrow() {
+            // Access comes with the session being in front. Worth another try later.
+            return Err(format!("no access to /dev/uinput while another user is in front: {e}").into());
+        }
+        Err(Failure {
+            code: if lasting { NO_UINPUT } else { 1 },
+            message: format!(
+                "cannot open /dev/uinput to create the virtual keyboard: {e}\n\
+                 Make sure that 70-k40.rules is installed and that you are logged in at this \
+                 computer, not over SSH. Then run\n  \
+                 sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger\n  \
+                 systemctl --user restart k40d\n\
+                 or restart the computer."
+            ),
+        })
     }
 
     fn config_path() -> Result<Option<PathBuf>, String> {

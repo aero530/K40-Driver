@@ -4,7 +4,8 @@
 //! first run.
 
 use std::{
-    env, fmt, fs, io,
+    env, fmt, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -478,7 +479,8 @@ pub fn read_or_create(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Replace the config file in one step, so a crash cannot leave half a file.
+/// Replace the config file in one step, so that neither a crash nor a power failure can leave
+/// half a file. An existing file keeps its permissions, a new one is private to the user.
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
     // Follow symlinks: dotfile managers link configs into place.
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
@@ -486,8 +488,40 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let temp = path.with_extension("toml.tmp");
-    fs::write(&temp, text)?;
-    fs::rename(&temp, &path)
+    let result = write_synced(&temp, text, fs::metadata(&path).ok())
+        .and_then(|()| fs::rename(&temp, &path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+        return result;
+    }
+    // The new file is in place, so failing to make the rename itself durable is no error.
+    #[cfg(unix)]
+    if let Some(Err(e)) = path.parent().map(|dir| fs::File::open(dir).and_then(|d| d.sync_all())) {
+        log::debug!("cannot sync the config directory: {e}");
+    }
+    Ok(())
+}
+
+/// Create `path`, with the permissions of the file it is going to replace.
+fn write_synced(path: &Path, text: &str, replaces: Option<fs::Metadata>) -> io::Result<()> {
+    // One left behind by a crash would keep its own permissions.
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())?;
+    #[cfg(unix)]
+    if let Some(replaces) = replaces {
+        file.set_permissions(replaces.permissions())?;
+    }
+    #[cfg(not(unix))]
+    let _ = replaces;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -503,6 +537,36 @@ mod tests {
     fn assert_error(text: &str, want: &str) {
         let e = Config::parse(text).unwrap_err().to_string();
         assert!(e.contains(want), "{e:?} does not contain {want:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_keeps_permissions_and_links() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = env::temp_dir().join(format!("k40-write-{}", std::process::id()));
+        let path = dir.join("k40/config.toml");
+        let temp = dir.join("k40/config.toml.tmp");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+        write(&path, "one").unwrap();
+        assert_eq!((fs::read_to_string(&path).unwrap().as_str(), mode(&path)), ("one", 0o600));
+
+        for wanted in [0o640, 0o600, 0o664] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(wanted)).unwrap();
+            // Left over from a crash.
+            fs::write(&temp, "a longer text than the new one").unwrap();
+            write(&path, "two").unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+            assert_eq!(mode(&path), wanted);
+            assert!(!temp.exists());
+        }
+
+        let link = dir.join("link.toml");
+        symlink(&path, &link).unwrap();
+        write(&link, "three").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "three");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
