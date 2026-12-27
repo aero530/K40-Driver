@@ -29,6 +29,9 @@ const MAX_STEPS: usize = 6;
 const STEP_WAIT: Duration = Duration::from_millis(300);
 const REFRESH_ATTEMPTS: u32 = 3;
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Short, so a device that has just reconnected reaches vendor mode quickly: until then its
+/// keys only produce built-in events, which are withheld from applications.
+const FIRST_BACKOFF: Duration = Duration::from_millis(200);
 
 /// What the device should look like.
 #[derive(Debug, Clone)]
@@ -73,7 +76,7 @@ pub async fn run(
     let mut initialized = None;
     let mut refreshed = None;
     let mut failures = 0;
-    let mut backoff = Duration::from_secs(1);
+    let mut backoff = FIRST_BACKOFF;
     let mut next_write = Instant::now();
     let mut next_battery = Instant::now() + BATTERY_INTERVAL;
     loop {
@@ -85,7 +88,7 @@ pub async fn run(
                 backoff = (backoff * 2).min(MAX_BACKOFF);
                 continue;
             }
-            backoff = Duration::from_secs(1);
+            backoff = FIRST_BACKOFF;
             initialized = Some(w.init);
             refreshed = None;
             failures = 0;

@@ -183,9 +183,13 @@ static-analysis sketch above where they differ.
   `FFE2`. Confirmed on the screen.
 - Vendor input notifications flow as soon as `FFE1` is subscribed; no query is needed first.
 - Keys, both dials and both preset buttons all report this way, with the same bit map as USB.
-- No reports were seen on the standard HID channel while `FFE1` was subscribed (I: the
-  recorder for that channel was not independently checked; confirm during the daemon test
-  that keys do not also type their built-in defaults).
+- After every (re)connect the device is in default mode: until the first vendor query is
+  answered it sends its built-in shortcuts on the standard HID channel (a dial detent is
+  `KEY_NEXTSONG`, for example) and nothing on `FFE1`. The first query after a connect is
+  usually lost, so retry quickly. Once a query has been answered the HID channel goes silent
+  and events arrive on `FFE1`. A driver should grab the HID input nodes to keep the built-in
+  events away from applications during that window.
+- The press that wakes the device from sleep is consumed by the reconnect and never reported.
 
 ## Open questions
 

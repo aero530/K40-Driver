@@ -214,6 +214,8 @@ restarted automatically.
 
 - It will not pair while the USB cable is plugged in.
 - The remote has to be paired and awake. Press a key to wake it.
+- The remote sleeps after a while without use. The key press that wakes it does nothing else;
+  wait a second or two for it to reconnect, then press again.
 - If it no longer connects, remove it in the Bluetooth settings and pair it again.
 - The remote is also an ordinary Bluetooth keyboard and mouse with built-in shortcuts. While
   `k40d` is connected it hides these from other programs. If it types its built-in shortcuts,

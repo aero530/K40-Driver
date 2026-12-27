@@ -17,7 +17,9 @@ use crate::transport::{unknown_index, AbortOnDrop, Transport};
 
 /// The device normally answers within 100 ms. Some indexes that work on USB (202 for one)
 /// are never answered.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+// Replies arrive within a connection interval or two. Kept short because the first query
+// after a reconnect is often lost, and until one succeeds the device is not in vendor mode.
+const REPLY_TIMEOUT: Duration = Duration::from_millis(600);
 
 /// What the transport needs from the Bluetooth stack.
 #[async_trait]
