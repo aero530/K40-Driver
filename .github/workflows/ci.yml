@@ -13,15 +13,11 @@ jobs:
     name: Build, clippy, test (Fedora 45)
     runs-on: ubuntu-latest
     container: fedora:45
-    env:
-      # ld.bfd fails to link the Qt application.
-      RUSTFLAGS: -Clinker=clang -Clink-arg=-fuse-ld=lld
     steps:
       - name: Install packages
         run: >
-          dnf -y install git-core rust cargo clippy gcc gcc-c++ clang lld cmake pkgconf
-          systemd-devel dbus-devel qt6-qtbase-devel qt6-qtdeclarative-devel
-          desktop-file-utils appstream
+          dnf -y install git-core rust cargo clippy gcc pkgconf
+          systemd-devel dbus-devel desktop-file-utils appstream
       - uses: actions/checkout@v4
       - name: Build
         run: cargo build --locked --workspace
@@ -29,7 +25,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
-      - name: Test k40-config without Qt
+      - name: Test k40-config without the user interface
         run: cargo test --locked -p k40-config --no-default-features
       - name: Validate desktop and AppStream files
         run: |

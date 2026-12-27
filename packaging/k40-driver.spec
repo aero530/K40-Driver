@@ -5,15 +5,10 @@
 # (mock and COPR need networking enabled for that.)
 %bcond vendor 0
 
-# The C++ that cxx-qt generates is compiled by gcc and linked with lld, which
-# cannot read gcc's LTO objects.
-%global _lto_cflags %{nil}
-
-# ld.bfd fails to link the Qt application, so use lld.
-%global k40_rustflags -Clinker=clang -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--build-id -Clink-arg=-Wl,-z,relro,-z,now -Cdebuginfo=2 -Cstrip=none
+%global k40_rustflags -Clink-arg=-Wl,--build-id -Clink-arg=-Wl,-z,relro,-z,now -Cdebuginfo=2 -Cstrip=none
 
 Name:           k40-driver
-Version:        0.1.1
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Userspace driver for the Huion Keydial Remote K40
 
@@ -28,19 +23,14 @@ Source1:        %{name}-%{version}-vendor.tar.gz
 
 ExclusiveArch:  x86_64 aarch64
 
-BuildRequires:  rust
+# egui needs this version.
+BuildRequires:  rust >= 1.95
 BuildRequires:  cargo
 BuildRequires:  gcc
-BuildRequires:  gcc-c++
-BuildRequires:  clang
-BuildRequires:  lld
-BuildRequires:  cmake
 BuildRequires:  pkgconf
 BuildRequires:  systemd-devel
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  dbus-devel
-BuildRequires:  qt6-qtbase-devel
-BuildRequires:  qt6-qtdeclarative-devel
 BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
 
@@ -48,8 +38,20 @@ BuildRequires:  appstream
 Requires:       systemd-udev
 Requires(post): systemd-udev
 Requires(post): kmod
+# k40-config loads these when it starts, so rpm does not find them by itself.
+# All of them are part of any graphical desktop.
+Requires:       libxkbcommon
+Requires:       libxkbcommon-x11
+Requires:       libwayland-client
+Requires:       libwayland-egl
+Requires:       libglvnd-egl
+Requires:       libglvnd-glx
+Requires:       libX11
+Requires:       libXcursor
+Requires:       libXi
 Recommends:     bluez
-Recommends:     kf6-qqc2-desktop-style
+# For group names in Chinese, Japanese or Korean.
+Suggests:       google-noto-sans-cjk-vf-fonts
 
 %description
 Driver for the Huion Keydial Remote K40, a shortcut remote with eight keys,
@@ -92,9 +94,7 @@ install -Dpm0644 -t %{buildroot}%{_metainfodir} data/org.k40.K40Config.metainfo.
 desktop-file-validate %{buildroot}%{_datadir}/applications/org.k40.K40Config.desktop
 appstreamcli validate --no-net %{buildroot}%{_metainfodir}/org.k40.K40Config.metainfo.xml
 export RUSTFLAGS='%{k40_rustflags}'
-cargo test --release --locked %{?with_vendor:--offline} -p k40-proto -p k40d -p k40ctl
-# The logic of the configuration application, without Qt.
-cargo test --release --locked %{?with_vendor:--offline} -p k40-config --no-default-features
+cargo test --release --locked %{?with_vendor:--offline} --workspace
 
 %post
 %systemd_user_post k40d.service
@@ -125,6 +125,10 @@ udevadm trigger --subsystem-match=hidraw --subsystem-match=input >/dev/null 2>&1
 %{_metainfodir}/org.k40.K40Config.metainfo.xml
 
 %changelog
+* Sun Dec 27 2026 K40-Driver contributors - 0.2.0-1
+- The configuration application no longer uses Qt, so the package no longer
+  depends on Qt or KDE Frameworks
+
 * Sun Dec 27 2026 K40-Driver contributors - 0.1.1-1
 - Ship the groups and dial functions of Huion's Windows driver as presets
 - Scrolling with keys held

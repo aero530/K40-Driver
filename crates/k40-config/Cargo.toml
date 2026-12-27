@@ -8,9 +8,9 @@ default-run = "k40-config"
 
 [features]
 default = ["gui"]
-# The Qt user interface. Without it only the logic is built, which needs no Qt:
+# The user interface. Without it only the logic is built, which needs no display libraries:
 #   cargo test -p k40-config --no-default-features
-gui = ["dep:cxx", "dep:cxx-qt", "dep:cxx-qt-lib", "dep:cxx-qt-lib-extras", "dep:cxx-qt-build"]
+gui = ["dep:eframe", "dep:image", "dep:winit"]
 
 [dependencies]
 k40-proto = { path = "../k40-proto" }
@@ -23,11 +23,12 @@ tokio = { version = "1", features = ["macros", "process", "rt", "sync"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cxx = { version = "1", optional = true }
-cxx-qt = { version = "0.10", optional = true }
-cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml", "qt_quickcontrols"], optional = true }
-# For QApplication: the KDE desktop style draws with QtWidgets.
-cxx-qt-lib-extras = { version = "0.10", optional = true }
-
-[target.'cfg(target_os = "linux")'.build-dependencies]
-cxx-qt-build = { version = "0.10", optional = true }
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11",
+], optional = true }
+# Writes the picture for --screenshot.
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# Only to switch on window frames for desktops that leave them to the application, like GNOME.
+winit = { version = "0.30", default-features = false, features = [
+    "wayland-csd-adwaita",
+], optional = true }

@@ -22,7 +22,7 @@ enum Daemon {
     Running,
 }
 
-/// What the user did, sent by QML as `{"cmd": "set_label", "key": 1, "label": "Undo"}`.
+/// What the user did, sent by the GUI as `{"cmd": "set_label", "key": 1, "label": "Undo"}`.
 /// Groups are zero-based indexes, keys are numbered from 1.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
@@ -119,7 +119,7 @@ impl Session {
         self.base.is_some() && self.doc != self.saved
     }
 
-    /// Handle a command from QML. An error means a bug there, not a user mistake.
+    /// Handle a command from the GUI. An error means a bug there, not a user mistake.
     pub fn command(&mut self, json: &str) -> Result<Option<Request>, String> {
         let command: Command = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let count = self.doc.groups.len();
@@ -356,7 +356,7 @@ impl Session {
         all.find(|p| p.group == group && p.field == *field).map_or("", |p| &p.text)
     }
 
-    /// Everything QML shows, as one JSON object.
+    /// Everything the GUI shows, as one JSON object.
     pub fn view(&self) -> Value {
         json!({
             "daemon": match self.daemon {
