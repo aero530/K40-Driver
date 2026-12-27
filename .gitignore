@@ -7,3 +7,5 @@ re/
 target/
 __pycache__/
 *.pyc
+dist/
+*.rpm
