@@ -17,8 +17,6 @@ ApplicationWindow {
     title: v.dirty ? "K40 Configuration *" : "K40 Configuration"
 
     Component.onCompleted: Backend.start()
-    // The file may have been edited by hand in the meantime.
-    onActiveChanged: if (active) Store.send("refresh")
 
     onClosing: close => {
         if (v.dirty && !closing) {

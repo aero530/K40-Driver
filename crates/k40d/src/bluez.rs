@@ -9,7 +9,7 @@
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -29,7 +29,6 @@ use zbus::{
 
 use crate::{
     ble::{BleTransport, Gatt, Notification},
-    grab,
     transport::{AbortOnDrop, Connector, Transport},
     udev::OPEN_RETRY,
 };
@@ -151,7 +150,7 @@ async fn open(bus: Connection, paths: &Paths) -> zbus::Result<BleTransport<Bluez
     command.start_notify().await?;
     characteristic(&paths.input)?.await?.start_notify().await?;
     let battery = BatteryProxy::builder(&bus).path(paths.device.clone())?.build().await?;
-    let gatt = Bluez { command, battery, grab: Mutex::new(None), _forward: forward };
+    let gatt = Bluez { command, battery, _forward: forward };
     Ok(BleTransport::new(gatt, notifications))
 }
 
@@ -215,7 +214,6 @@ async fn forward(
 struct Bluez {
     command: CharacteristicProxy<'static>,
     battery: BatteryProxy<'static>,
-    grab: Mutex<Option<AbortOnDrop>>,
     _forward: AbortOnDrop,
 }
 
@@ -232,10 +230,6 @@ impl Gatt for Bluez {
             .await
             .inspect_err(|e| log::debug!("no battery level from BlueZ: {e}"))
             .ok()
-    }
-
-    fn grab_input(&self, on: bool) {
-        *self.grab.lock().unwrap() = on.then(|| AbortOnDrop(tokio::spawn(grab::run())));
     }
 }
 

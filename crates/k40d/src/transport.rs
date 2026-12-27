@@ -34,10 +34,6 @@ pub trait Transport: Send + Sync {
     /// (length, type 3, payload). Implementations must refuse indexes for which
     /// [`k40_proto::string_index::is_known`] is false.
     async fn query(&self, index: u8) -> io::Result<Vec<u8>>;
-
-    /// Hide the device's own keyboard and mouse from other programs, for transports where
-    /// they stay active next to the vendor reports. Ends with the connection.
-    fn grab_input(&self, _on: bool) {}
 }
 
 /// Finds devices and opens [`Transport`]s.
@@ -127,9 +123,6 @@ impl Transport for Replaceable {
     }
     async fn query(&self, index: u8) -> io::Result<Vec<u8>> {
         self.inner.query(index).await
-    }
-    fn grab_input(&self, on: bool) {
-        self.inner.grab_input(on);
     }
 }
 

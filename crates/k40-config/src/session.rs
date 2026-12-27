@@ -50,8 +50,6 @@ enum Command {
     /// Show the selected group on the device.
     ActivateGroup,
     StartDaemon,
-    /// Look for changes made outside this program.
-    Refresh,
 }
 
 pub struct Session {
@@ -138,10 +136,6 @@ impl Session {
                 self.error.clear();
                 self.daemon = Daemon::Starting;
                 return Ok(Some(Request::StartDaemon));
-            }
-            Command::Refresh => {
-                let idle = self.daemon == Daemon::Running && self.applying.is_none();
-                return Ok(idle.then_some(Request::FetchConfig));
             }
             Command::DismissConflict => {
                 self.conflict = None;
@@ -289,9 +283,13 @@ impl Session {
                     self.saved = doc;
                 }
             }
-            Event::ApplyFailed(message) => {
+            Event::ApplyFailed { message, problems } => {
                 let sent = self.applying.take();
-                let problems = problems::from_daemon(message, sent.as_ref().unwrap_or(&self.doc));
+                if problems.is_empty() {
+                    self.error = format!("Not applied: {message}");
+                    return;
+                }
+                let problems = problems::from_daemon(problems, sent.as_ref().unwrap_or(&self.doc));
                 let (unknown, known): (Vec<_>, Vec<_>) =
                     problems.into_iter().partition(|p| p.field == Field::Unknown);
                 self.error = if unknown.is_empty() {
@@ -369,8 +367,10 @@ impl Session {
             "control": self.control,
             "slots": self.slots(),
             "sleep": self.doc.sleep_minutes,
+            "deviceSleep": self.status.sleep_minutes,
             "sleepProblem": self.problem(None, &Field::Sleep),
             "rotation": self.doc.rotation,
+            "deviceRotation": self.status.rotation,
             "rotationProblem": self.problem(None, &Field::Rotation),
             "problems": self.problems.iter().map(|p| self.problem_view(p)).collect::<Vec<_>>(),
         })
@@ -472,6 +472,22 @@ mod tests {
     }
 
     #[test]
+    fn device_settings_are_shown_without_becoming_edits() {
+        let mut s = running();
+        assert_eq!(s.view()["deviceSleep"], Value::Null);
+        s.event(&Event::Status(Status {
+            connected: true,
+            sleep_minutes: Some(15),
+            rotation: Some(3),
+            ..Status::default()
+        }));
+        let v = s.view();
+        assert_eq!((&v["sleep"], &v["deviceSleep"]), (&Value::Null, &json!(15)));
+        assert_eq!((&v["rotation"], &v["deviceRotation"]), (&Value::Null, &json!(3)));
+        assert_eq!(v["dirty"], false);
+    }
+
+    #[test]
     fn edit_apply_and_revert() {
         let mut s = running();
         assert_eq!(send(&mut s, json!({"cmd": "apply"})), None);
@@ -527,7 +543,10 @@ mod tests {
         let mut s = running();
         label(&mut s, "New");
         send(&mut s, json!({"cmd": "apply"}));
-        s.event(&Event::ApplyFailed("group 1 (\"General\") key 1 label: too fancy".into()));
+        s.event(&Event::ApplyFailed {
+            message: "whatever the wording".into(),
+            problems: vec![("groups.0.keys.0.label".into(), "too fancy".into())],
+        });
         let v = s.view();
         assert_eq!(v["slots"]["key1"]["labelProblem"], "too fancy");
         assert_eq!(v["applying"], false);
@@ -535,7 +554,10 @@ mod tests {
         assert!(v["error"].as_str().unwrap().starts_with("Not applied"));
 
         send(&mut s, json!({"cmd": "apply"}));
-        s.event(&Event::ApplyFailed("cannot write config.toml: disk full".into()));
+        s.event(&Event::ApplyFailed {
+            message: "cannot write config.toml: disk full".into(),
+            problems: vec![],
+        });
         assert!(s.view()["error"].as_str().unwrap().contains("disk full"));
     }
 

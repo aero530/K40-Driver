@@ -3,7 +3,7 @@
 use std::{collections::HashMap, error::Error};
 
 use futures_util::StreamExt;
-use k40d::dbus::{BUS_NAME, PATH};
+use k40d::dbus::{config_problems, BUS_NAME, PATH};
 use tokio::sync::mpsc::UnboundedReceiver;
 use zbus::{
     fdo::{DBusProxy, PropertiesProxy},
@@ -33,7 +33,12 @@ pub enum Event {
     Status(Status),
     Config(Result<String, String>),
     Applied(String),
-    ApplyFailed(String),
+    ApplyFailed {
+        message: String,
+        /// Location and message, see [`k40d::config::Problem::path`]. Empty if the config was
+        /// not the reason.
+        problems: Vec<(String, String)>,
+    },
     /// Not applied: the config is now this text.
     Conflict(String),
     StartFailed(String),
@@ -50,6 +55,9 @@ pub struct Status {
     pub transport: String,
     pub firmware: String,
     pub battery: Option<i32>,
+    /// What the device is set to.
+    pub sleep_minutes: Option<i32>,
+    pub rotation: Option<i32>,
     /// One-based.
     pub active_group: u32,
     pub group_names: Vec<String>,
@@ -63,6 +71,8 @@ impl Default for Status {
             transport: String::new(),
             firmware: String::new(),
             battery: None,
+            sleep_minutes: None,
+            rotation: None,
             active_group: 1,
             group_names: Vec::new(),
             config_error: String::new(),
@@ -80,6 +90,8 @@ impl Status {
                 ("Transport", Value::Str(v)) => self.transport = v.to_string(),
                 ("Firmware", Value::Str(v)) => self.firmware = v.to_string(),
                 ("Battery", Value::I32(v)) => self.battery = (0..=100).contains(v).then_some(*v),
+                ("SleepMinutes", Value::I32(v)) => self.sleep_minutes = (*v > 0).then_some(*v),
+                ("Rotation", Value::I32(v)) => self.rotation = (*v > 0).then_some(*v),
                 ("ActiveGroup", Value::U32(v)) => self.active_group = *v,
                 ("ConfigError", Value::Str(v)) => self.config_error = v.to_string(),
                 ("GroupNames", Value::Array(v)) => {
@@ -113,6 +125,7 @@ async fn follow(
     let mut changes = properties.receive_properties_changed().await?;
     let mut buttons = daemon.receive_signal("Button").await?;
     let mut dials = daemon.receive_signal("Dial").await?;
+    let mut configs = daemon.receive_signal("ConfigChanged").await?;
 
     let mut status = Status::default();
     let mut running = DBusProxy::new(&connection)
@@ -147,8 +160,13 @@ async fn follow(
                 if args.interface_name == interface {
                     status.update(args.changed_properties.iter().map(|(k, v)| (*k, v)));
                     emit(Event::Status(status.clone()));
+                    // The file was edited but refused. It is still what there is to edit.
+                    if args.changed_properties.contains_key("ConfigError") {
+                        emit(Event::Config(get_config(&daemon).await));
+                    }
                 }
             }
+            Some(_) = configs.next() => emit(Event::Config(get_config(&daemon).await)),
             Some(signal) = buttons.next() => {
                 if let Ok((control, pressed)) = signal.body().deserialize() {
                     emit(Event::Button { control, pressed });
@@ -178,13 +196,18 @@ async fn perform(daemon: &Proxy<'_>, request: Request) -> Option<Event> {
                 match get_config(daemon).await {
                     Ok(current) if current != expected => return Some(Event::Conflict(current)),
                     Ok(_) => {}
-                    Err(e) => return Some(Event::ApplyFailed(e)),
+                    Err(message) => {
+                        return Some(Event::ApplyFailed { message, problems: Vec::new() })
+                    }
                 }
             }
             // The daemon saves the file and starts using it; no separate reload is needed.
             Some(match daemon.call::<_, _, ()>("SetConfig", &(&toml,)).await {
                 Ok(()) => Event::Applied(toml),
-                Err(e) => Event::ApplyFailed(describe(&e)),
+                Err(e) => Event::ApplyFailed {
+                    message: describe(&e),
+                    problems: config_problems(&e).unwrap_or_default(),
+                },
             })
         }
         Request::FetchConfig => Some(Event::Config(get_config(daemon).await)),
@@ -252,7 +275,13 @@ mod tests {
         assert_eq!((s.connected, s.battery, s.transport.as_str()), (true, Some(80), ""));
         assert_eq!(s.group_names, ["General", "Media"]);
 
+        let (minutes, rotation) = (Value::from(30), Value::from(2));
+        s.update([("SleepMinutes", &minutes), ("Rotation", &rotation)]);
+        assert_eq!((s.sleep_minutes, s.rotation), (Some(30), Some(2)));
+
         let (unknown, usb) = (Value::from(-1), Value::from("usb"));
+        s.update([("SleepMinutes", &unknown), ("Rotation", &unknown)]);
+        assert_eq!((s.sleep_minutes, s.rotation), (None, None));
         s.update([("Battery", &unknown), ("Transport", &usb), ("ActiveGroup", &usb)]);
         assert_eq!((s.battery, s.transport.as_str(), s.active_group), (None, "usb", 1));
         assert_eq!(s.firmware, "F");

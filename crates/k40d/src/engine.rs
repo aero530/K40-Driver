@@ -67,8 +67,10 @@ impl<S: Sink> Engine<S> {
         self.active
     }
 
-    /// Swap the config. Keys held right now keep what they pressed until released.
+    /// Swap the config. Everything held is let go of. The buttons still count as pressed, so
+    /// they do nothing under the new config until pressed again.
     pub fn set_config(&mut self, config: Config) {
+        self.release_held();
         self.active = self.active.min(config.groups.len() - 1);
         self.config = config;
     }
@@ -192,6 +194,10 @@ impl<S: Sink> Engine<S> {
     /// Let go of everything, for when key-up events can no longer be expected.
     pub fn release_all(&mut self) {
         self.mask = 0;
+        self.release_held();
+    }
+
+    fn release_held(&mut self) {
         for bit in 0..u32::BITS {
             self.release_button(bit);
         }
@@ -331,16 +337,34 @@ mod tests {
     }
 
     #[test]
-    fn release_matches_press_after_group_switch_and_reload() {
+    fn release_matches_press_after_group_switch() {
         let mut e = engine();
         e.buttons(key(1));
         e.take();
         assert!(e.buttons(key(1) | 1 << BIT_PRESET_NEXT));
         assert_eq!(e.active(), 1);
-        e.set_config(Config::parse("[[groups]]\nname = \"x\"").unwrap());
-        assert_eq!(e.active(), 0);
         e.buttons(0);
         assert_eq!(e.take(), [up(Z), up(SHIFT), up(CTRL)]);
+    }
+
+    #[test]
+    fn new_config_lets_go_of_held_keys() {
+        let mut e = engine();
+        e.switch_group(GroupTarget::Index(1));
+        e.switch_group(GroupTarget::Index(0));
+        e.buttons(key(1));
+        e.take();
+        let new = "[[groups]]\nname = \"x\"\nkeys = [{ action = { key = \"c\" } }, { action = { key = \"z\" } }]";
+        e.set_config(Config::parse(new).unwrap());
+        assert_eq!(e.active(), 0);
+        assert_eq!(e.take(), [up(Z), up(SHIFT), up(CTRL)]);
+        // Key 1 is still down, which must not count as a new press.
+        e.buttons(key(1) | key(2));
+        assert_eq!(e.take(), [down(Z)]);
+        e.buttons(0);
+        assert_eq!(e.take(), [up(Z)]);
+        e.buttons(key(1));
+        assert_eq!(e.take(), [down(C)]);
     }
 
     #[test]

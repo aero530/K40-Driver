@@ -21,6 +21,7 @@ use crate::{
 const NAME_PAUSE: Duration = Duration::from_secs(1);
 /// Minimum time between writes.
 const WRITE_GAP: Duration = Duration::from_millis(100);
+/// The same as Huion's driver.
 const BATTERY_INTERVAL: Duration = Duration::from_secs(180);
 /// Full cycles are 3 sleep times and 4 rotations; allow a little more, then give up.
 const MAX_STEPS: usize = 6;
@@ -35,8 +36,6 @@ pub struct Want {
     /// Bump to rewrite the group name and labels.
     pub refresh: u64,
     pub settings: DeviceSettings,
-    /// See [`Transport::grab_input`].
-    pub grab_input: bool,
     /// One-based group number.
     pub number: u8,
     pub group: Arc<Group>,
@@ -50,11 +49,17 @@ pub struct Status {
     pub transport: String,
     pub firmware: String,
     pub battery: Option<u8>,
+    /// What the device is set to, whether or not the config says anything about it.
+    pub sleep_minutes: Option<u8>,
+    /// 1 to 4.
+    pub rotation: Option<u8>,
     /// One-based.
     pub active_group: u32,
     pub group_names: Vec<String>,
     /// Why the config file was not used, empty if it was.
     pub config_error: String,
+    /// Goes up whenever a config is put to use after the start.
+    pub config_changes: u64,
 }
 
 /// Run until the daemon drops its end of `want` or aborts the task on disconnect.
@@ -63,7 +68,6 @@ pub async fn run(
     mut want: watch::Receiver<Want>,
     status: watch::Sender<Status>,
 ) {
-    let mut grab = None;
     let mut initialized = None;
     let mut refreshed = None;
     let mut failures = 0;
@@ -72,10 +76,6 @@ pub async fn run(
     let mut next_battery = Instant::now() + BATTERY_INTERVAL;
     loop {
         let w = want.borrow_and_update().clone();
-        // First, so that nothing pressed during setup gets through.
-        if grab.replace(w.grab_input) != Some(w.grab_input) {
-            transport.grab_input(w.grab_input);
-        }
         if initialized != Some(w.init) {
             if let Err(e) = enter_vendor_mode(&*transport, &status).await {
                 log::warn!("cannot switch the K40 to vendor mode, retrying in {backoff:?}: {e}");
@@ -87,7 +87,7 @@ pub async fn run(
             initialized = Some(w.init);
             refreshed = None;
             failures = 0;
-            apply_settings(&*transport, w.settings).await;
+            apply_settings(&*transport, w.settings, &status).await;
         }
         if refreshed != Some(w.refresh) {
             match refresh(&*transport, &w, &mut want, &mut next_write).await {
@@ -151,39 +151,64 @@ async fn value(t: &dyn Transport, index: u8) -> io::Result<u8> {
     })
 }
 
-async fn apply_settings(t: &dyn Transport, settings: DeviceSettings) {
-    if let Some(minutes) = settings.sleep_minutes {
-        let step = |now| if now < minutes { index::SLEEP_STEP_UP } else { index::SLEEP_STEP_DOWN };
-        if let Err(e) = step_to(t, index::SLEEP_GET, minutes, step).await {
-            log::warn!("cannot set the sleep time to {minutes} minutes: {e}");
-        }
+/// Bring the device's settings in line with the config, and publish what they are.
+async fn apply_settings(
+    t: &dyn Transport,
+    settings: DeviceSettings,
+    status: &watch::Sender<Status>,
+) {
+    let sleep_step = |now| match settings.sleep_minutes {
+        Some(wanted) if now < wanted => index::SLEEP_STEP_UP,
+        _ => index::SLEEP_STEP_DOWN,
+    };
+    let (minutes, result) =
+        step_to(t, index::SLEEP_GET, settings.sleep_minutes, sleep_step).await;
+    if let Err(e) = result {
+        log::warn!("cannot read or set the sleep time: {e}");
     }
-    if let Some(rotation) = settings.rotation {
-        if let Err(e) = step_to(t, index::ROTATION_GET, rotation, |_| index::ROTATION_STEP).await {
-            log::warn!("cannot set the rotation to {rotation}: {e}");
-        }
+    let (rotation, result) =
+        step_to(t, index::ROTATION_GET, settings.rotation, |_| index::ROTATION_STEP).await;
+    if let Err(e) = result {
+        log::warn!("cannot read or set the screen rotation: {e}");
     }
+    status.send_if_modified(|s| {
+        let changed = (s.sleep_minutes, s.rotation) != (minutes, rotation);
+        (s.sleep_minutes, s.rotation) = (minutes, rotation);
+        changed
+    });
 }
 
+/// Step a setting until it has the wanted value, if there is one. Also returns the value the
+/// device reported last.
 async fn step_to(
     t: &dyn Transport,
     get: u8,
-    wanted: u8,
+    wanted: Option<u8>,
     step: impl Fn(u8) -> u8,
-) -> io::Result<()> {
-    let mut now = value(t, get).await?;
-    for _ in 0..MAX_STEPS {
-        if now == wanted {
-            return Ok(());
+) -> (Option<u8>, io::Result<()>) {
+    let mut now = None;
+    let mut steps = 0;
+    let result = loop {
+        let value = match value(t, get).await {
+            Ok(value) => value,
+            Err(e) => break Err(e),
+        };
+        now = Some(value);
+        let Some(wanted) = wanted.filter(|w| *w != value) else { break Ok(()) };
+        if steps == MAX_STEPS {
+            break Err(io::Error::other(format!(
+                "still at {value} instead of {wanted} after {MAX_STEPS} steps"
+            )));
         }
-        t.query(step(now)).await?;
+        steps += 1;
+        // It may have happened even if this fails.
+        now = None;
+        if let Err(e) = t.query(step(value)).await {
+            break Err(e);
+        }
         sleep(WRITE_GAP).await;
-        now = value(t, get).await?;
-    }
-    if now == wanted {
-        return Ok(());
-    }
-    Err(io::Error::other(format!("still at {now} after {MAX_STEPS} steps")))
+    };
+    (now, result)
 }
 
 /// Write the group name and labels. `Ok(false)` means `want` changed and the rest was skipped.

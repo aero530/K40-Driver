@@ -11,12 +11,12 @@ use async_trait::async_trait;
 use k40_proto::{string_index as index, Event, BIT_PRESET_NEXT};
 use k40d::{
     config::{GroupTarget, DEFAULT_CONFIG},
-    daemon::{Command, Daemon, Outputs},
+    daemon::{Command, CommandError, Daemon, Outputs},
     engine::{Output, Sink},
     transport::{Connector, PreferredConnector, Transport},
 };
 use tokio::{
-    sync::{mpsc, oneshot, Mutex as AsyncMutex},
+    sync::{mpsc, oneshot, watch, Mutex as AsyncMutex},
     time::{sleep, Instant},
 };
 
@@ -49,6 +49,8 @@ struct DeviceState {
     sleep_stuck: bool,
     rotation: u8,
     write_time: Duration,
+    battery: u8,
+    query_time: Duration,
     failing_writes: u32,
 }
 
@@ -91,13 +93,15 @@ impl Transport for FakeDevice {
         self.write(Sent::Label(group, key, label.into())).await
     }
     async fn query(&self, i: u8) -> io::Result<Vec<u8>> {
+        let time = self.state.lock().unwrap().query_time;
+        sleep(time).await;
         let mut s = self.state.lock().unwrap();
         s.sent.push((self.start.elapsed().as_millis(), Sent::Query(i)));
         const SLEEP: [u8; 3] = [15, 30, 60];
         let at = SLEEP.iter().position(|v| *v == s.sleep).unwrap();
         let value = match i {
             index::FIRMWARE => return Ok(vec![6, 3, b'F', 0, b'W', 0]),
-            index::BATTERY => 80,
+            index::BATTERY => s.battery,
             index::SLEEP_GET => s.sleep,
             index::SLEEP_STEP_UP | index::SLEEP_STEP_DOWN => {
                 if !s.sleep_stuck {
@@ -148,6 +152,7 @@ struct Rig {
     events: Option<mpsc::Sender<Event>>,
     commands: mpsc::Sender<Command>,
     outputs: Outputs,
+    grab_input: watch::Receiver<bool>,
     recorder: Recorder,
     path: PathBuf,
 }
@@ -166,6 +171,7 @@ impl Rig {
         std::fs::write(&path, config).unwrap();
         let recorder = Recorder::default();
         let (daemon, outputs) = Daemon::new(path.clone(), config, recorder.clone());
+        let grab_input = daemon.grab_input();
         let (plug, connector) = mpsc::channel(4);
         let (commands, commands_rx) = mpsc::channel(4);
         let (plug_other, other) = mpsc::channel(4);
@@ -174,7 +180,7 @@ impl Rig {
             Arc::new(FakeConnector(AsyncMutex::new(other))),
         ));
         tokio::spawn(daemon.run(connector, commands_rx));
-        let state = DeviceState { sleep: 60, rotation: 1, ..Default::default() };
+        let state = DeviceState { sleep: 60, rotation: 1, battery: 80, ..Default::default() };
         Rig {
             start: Instant::now(),
             state: Arc::new(Mutex::new(state)),
@@ -183,6 +189,7 @@ impl Rig {
             events: None,
             commands,
             outputs,
+            grab_input,
             recorder,
             path,
         }
@@ -213,8 +220,8 @@ impl Rig {
 
     async fn request<T>(
         &self,
-        command: impl FnOnce(oneshot::Sender<Result<T, String>>) -> Command,
-    ) -> Result<T, String> {
+        command: impl FnOnce(oneshot::Sender<Result<T, CommandError>>) -> Command,
+    ) -> Result<T, CommandError> {
         let (tx, rx) = oneshot::channel();
         assert!(self.commands.send(command(tx)).await.is_ok());
         rx.await.unwrap()
@@ -384,6 +391,100 @@ async fn settings_are_stepped_to_the_wanted_value() {
     assert_eq!(count(index::SLEEP_STEP_UP), 2);
     assert_eq!(count(index::SLEEP_STEP_DOWN), 0);
     assert_eq!(count(index::ROTATION_STEP), 2);
+    let status = rig.outputs.status.borrow();
+    assert_eq!((status.sleep_minutes, status.rotation), (Some(60), Some(1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unset_settings_are_read_but_left_alone() {
+    let mut rig = Rig::new("unset", "[[groups]]\nname = \"One\"\n");
+    {
+        let mut s = rig.state.lock().unwrap();
+        s.sleep = 15;
+        s.rotation = 3;
+    }
+    let settings = |rig: &Rig| {
+        let s = rig.outputs.status.borrow();
+        (s.sleep_minutes, s.rotation)
+    };
+    assert_eq!(settings(&rig), (None, None));
+    rig.connect().await;
+    settle().await;
+    assert_eq!(settings(&rig), (Some(15), Some(3)));
+    let sent = kinds(&rig.take_sent());
+    for step in [index::SLEEP_STEP_UP, index::SLEEP_STEP_DOWN, index::ROTATION_STEP] {
+        assert!(!sent.contains(&Sent::Query(step)));
+    }
+
+    rig.request(|r| Command::SetConfig(CONFIG.into(), r)).await.unwrap();
+    settle().await;
+    assert_eq!(settings(&rig), (Some(60), Some(1)));
+
+    rig.events = None;
+    settle().await;
+    assert_eq!(settings(&rig), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn battery_is_polled_rarely_and_announced_on_change() {
+    let mut rig = Rig::new("battery", CONFIG);
+    rig.connect().await;
+    settle().await;
+    rig.take_sent();
+    rig.outputs.status.mark_unchanged();
+    sleep(Duration::from_secs(30 * 60)).await;
+    let sent = rig.take_sent();
+    assert_eq!(kinds(&sent), vec![Sent::Query(index::BATTERY); 10]);
+    assert!(!rig.outputs.status.has_changed().unwrap());
+
+    {
+        let mut s = rig.state.lock().unwrap();
+        s.battery = 79;
+        s.query_time = Duration::from_secs(30);
+    }
+    // Up to 180 s for the next poll, which is then slow. Keys work all the same.
+    for _ in 0..200 {
+        rig.buttons(1).await;
+        assert_eq!(rig.take_output(), [key(30, true)]);
+        rig.buttons(0).await;
+        assert_eq!(rig.take_output(), [key(30, false)]);
+        sleep(Duration::from_secs(1)).await;
+    }
+    settle().await;
+    settle().await;
+    assert!(rig.outputs.status.has_changed().unwrap());
+    assert_eq!(rig.outputs.status.borrow().battery, Some(79));
+}
+
+#[tokio::test(start_paused = true)]
+async fn held_keys_are_released_on_reload_and_shutdown() {
+    let mut rig = Rig::new("held", CONFIG);
+    rig.connect().await;
+    settle().await;
+    rig.buttons(1).await;
+    assert_eq!(rig.take_output(), [key(30, true)]);
+    rig.request(Command::Reload).await.unwrap();
+    assert_eq!(rig.take_output(), [key(30, false)]);
+    rig.buttons(0).await;
+    assert_eq!(rig.take_output(), []);
+
+    rig.buttons(1).await;
+    assert_eq!(rig.take_output(), [key(30, true)]);
+    // A config that is refused changes nothing.
+    rig.request(|r| Command::SetConfig("nonsense".into(), r)).await.unwrap_err();
+    assert_eq!(rig.take_output(), []);
+    assert!(rig.commands.send(Command::Shutdown).await.is_ok());
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(rig.take_output(), [key(30, false)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bluetooth_input_is_grabbed_without_a_connection() {
+    let rig = Rig::new("grab", CONFIG);
+    assert!(*rig.grab_input.borrow());
+    let off = "[bluetooth]\ngrab_input = false\n[[groups]]\nname = \"x\"".to_string();
+    rig.request(|r| Command::SetConfig(off, r)).await.unwrap();
+    assert!(!*rig.grab_input.borrow());
 }
 
 #[tokio::test(start_paused = true)]
@@ -410,7 +511,7 @@ async fn config_commands() {
     rig.take_sent();
 
     let e = rig.request(|r| Command::SetConfig("[[groups]]".into(), r)).await.unwrap_err();
-    assert!(e.contains("name"), "{e}");
+    assert!(e.to_string().contains("name"), "{e}");
     assert_eq!(rig.request(Command::GetConfig).await.unwrap(), CONFIG);
 
     rig.request(|r| Command::SwitchGroup(GroupTarget::Index(2), r)).await.unwrap();

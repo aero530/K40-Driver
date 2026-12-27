@@ -10,7 +10,7 @@ Usage: k40ctl <command>
   status                 show the daemon and device state
   group <n|next|prev>    switch the active group
   reload                 re-read the config file and set the device up again
-  monitor                print key, dial and state changes until interrupted
+  monitor                print key, dial, config and state changes until interrupted
   probe                  read device information directly, without the daemon";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -76,6 +76,14 @@ async fn status() -> Result<()> {
             -1 => println!("battery:  unknown"),
             percent => println!("battery:  {percent}%"),
         }
+        match d.sleep_minutes().await? {
+            -1 => println!("sleep:    unknown"),
+            minutes => println!("sleep:    {minutes} min"),
+        }
+        match d.rotation().await? {
+            -1 => println!("rotation: unknown"),
+            rotation => println!("rotation: {rotation}"),
+        }
     } else {
         println!("device:   not connected");
     }
@@ -114,6 +122,7 @@ async fn monitor() -> Result<()> {
     let mut dials = d.receive_dial().await?;
     let mut groups = d.receive_active_group_changed().await;
     let mut connected = d.receive_connected_changed().await;
+    let mut configs = d.receive_config_changed().await?;
     let mut owner = d.inner().receive_owner_changed().await?;
     loop {
         tokio::select! {
@@ -125,6 +134,7 @@ async fn monitor() -> Result<()> {
                 let args = signal.args()?;
                 println!("{} dial {}", args.dial, args.direction);
             }
+            Some(_) = configs.next() => println!("config changed"),
             // Both streams start with the current value.
             Some(change) = groups.next() => println!("group {}", change.get().await?),
             Some(change) = connected.next() => {

@@ -100,13 +100,43 @@ pub enum GroupTarget {
     Index(usize),
 }
 
-/// Everything wrong with a configuration, one problem per line.
+/// Everything wrong with a configuration. Displayed with one problem per line.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ConfigError(pub Vec<String>);
+pub struct ConfigError(pub Vec<Problem>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// Where the value is in the file: table names, keys and zero-based indexes separated by
+    /// dots. One of
+    /// - `device.sleep_minutes`, `device.rotation`
+    /// - `preset_buttons.previous`, `preset_buttons.next`
+    /// - `groups` (too few or too many)
+    /// - `groups.<0-5>.name`
+    /// - `groups.<0-5>.keys` (too many)
+    /// - `groups.<0-5>.keys.<0-7>.label`, `groups.<0-5>.keys.<0-7>.action`
+    /// - `groups.<0-5>.dials.<slot>`, slot being `outer_cw`, `outer_ccw`, `inner_cw` or
+    ///   `inner_ccw`
+    /// - empty if the text is not a config at all, such as TOML syntax errors and unknown
+    ///   settings; the message has the line number then
+    pub path: String,
+    /// The same for people, for example `group 1 ("General") key 3 label`.
+    pub place: String,
+    pub message: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.place.is_empty() {
+            write!(f, "{}: ", self.place)?;
+        }
+        f.write_str(&self.message)
+    }
+}
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0.join("\n"))
+        let lines: Vec<_> = self.0.iter().map(Problem::to_string).collect();
+        f.write_str(&lines.join("\n"))
     }
 }
 
@@ -177,16 +207,21 @@ struct RawDials {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, ConfigError> {
-        let raw: RawConfig =
-            toml::from_str(text).map_err(|e| ConfigError(vec![e.to_string().trim().into()]))?;
+        let raw: RawConfig = toml::from_str(text).map_err(|e| {
+            let message = e.to_string().trim().into();
+            ConfigError(vec![Problem { path: String::new(), place: String::new(), message }])
+        })?;
         let mut check = Checker { group_count: raw.groups.len(), errors: Vec::new() };
 
         if raw.groups.is_empty() {
-            check.error("config", "at least one [[groups]] entry is needed");
+            check.error(&At::new("groups", "config"), "at least one [[groups]] entry is needed");
         }
         if raw.groups.len() > GROUP_COUNT {
             let n = raw.groups.len();
-            check.error("config", format!("{n} groups, but the K40 has room for {GROUP_COUNT}"));
+            check.error(
+                &At::new("groups", "config"),
+                format!("{n} groups, but the K40 has room for {GROUP_COUNT}"),
+            );
         }
         let device = DeviceSettings {
             sleep_minutes: check.one_of("device.sleep_minutes", raw.device.sleep_minutes, &[15, 30, 60]),
@@ -197,13 +232,13 @@ impl Config {
             grab_input: raw.bluetooth.grab_input.unwrap_or(defaults.grab_input),
         };
         let mut preset = |name: &str, value: Option<Value>, default| match value {
-            Some(v) => check.action(&format!("preset_buttons.{name}"), Some(v)),
+            Some(v) => check.action(&At::same(format!("preset_buttons.{name}")), Some(v)),
             None => Action::Group(default),
         };
         let preset_previous = preset("previous", raw.preset_buttons.previous, GroupTarget::Previous);
         let preset_next = preset("next", raw.preset_buttons.next, GroupTarget::Next);
         let groups =
-            raw.groups.into_iter().enumerate().map(|(i, g)| check.group(i + 1, g)).collect();
+            raw.groups.into_iter().enumerate().map(|(i, g)| check.group(i, g)).collect();
 
         if check.errors.is_empty() {
             Ok(Config { device, bluetooth, preset_previous, preset_next, groups })
@@ -213,14 +248,39 @@ impl Config {
     }
 }
 
+/// Where a problem is, see [`Problem`].
+struct At {
+    path: String,
+    place: String,
+}
+
+impl At {
+    fn new(path: impl Into<String>, place: impl Into<String>) -> At {
+        At { path: path.into(), place: place.into() }
+    }
+
+    /// For places that are clear enough by their path.
+    fn same(path: String) -> At {
+        At { place: path.clone(), path }
+    }
+
+    fn join(&self, path: &str, place: &str) -> At {
+        At::new(format!("{}.{path}", self.path), format!("{} {place}", self.place))
+    }
+}
+
 struct Checker {
     group_count: usize,
-    errors: Vec<String>,
+    errors: Vec<Problem>,
 }
 
 impl Checker {
-    fn error(&mut self, at: &str, message: impl fmt::Display) {
-        self.errors.push(format!("{at}: {message}"));
+    fn error(&mut self, at: &At, message: impl Into<String>) {
+        self.errors.push(Problem {
+            path: at.path.clone(),
+            place: at.place.clone(),
+            message: message.into(),
+        });
     }
 
     fn one_of(&mut self, at: &str, value: Option<i64>, allowed: &[u8]) -> Option<u8> {
@@ -228,12 +288,15 @@ impl Checker {
         let found = allowed.iter().copied().find(|a| i64::from(*a) == value);
         if found.is_none() {
             let allowed: Vec<_> = allowed.iter().map(u8::to_string).collect();
-            self.error(at, format!("{value} is not one of {}", allowed.join(", ")));
+            self.error(
+                &At::same(at.into()),
+                format!("{value} is not one of {}", allowed.join(", ")),
+            );
         }
         found
     }
 
-    fn text(&mut self, at: &str, text: &str) {
+    fn text(&mut self, at: &At, text: &str) {
         let units = text.encode_utf16().count();
         if units > MAX_NAME_UNITS {
             self.error(at, format!("\"{text}\" is {units} characters, the limit is {MAX_NAME_UNITS}"));
@@ -243,32 +306,38 @@ impl Checker {
         }
     }
 
-    fn group(&mut self, number: usize, raw: RawGroup) -> Group {
-        let at = format!("group {number} (\"{}\")", raw.name);
+    fn group(&mut self, index: usize, raw: RawGroup) -> Group {
+        let at = At::new(format!("groups.{index}"), format!("group {} (\"{}\")", index + 1, raw.name));
+        let name = at.join("name", "name");
         if raw.name.trim().is_empty() {
-            self.error(&at, "name must not be empty");
+            self.error(&name, "must not be empty");
         }
-        self.text(&format!("{at} name"), &raw.name);
+        self.text(&name, &raw.name);
         if raw.keys.len() > KEY_COUNT {
-            self.error(&at, format!("{} keys, but the K40 has {KEY_COUNT}", raw.keys.len()));
+            self.error(&at.join("keys", "keys"), format!("{} keys, but the K40 has {KEY_COUNT}", raw.keys.len()));
         }
         let mut keys: [Key; KEY_COUNT] = Default::default();
         for (i, key) in raw.keys.into_iter().take(KEY_COUNT).enumerate() {
-            let at = format!("{at} key {}", i + 1);
-            self.text(&format!("{at} label"), &key.label);
+            let place = format!("key {}", i + 1);
+            self.text(&at.join(&format!("keys.{i}.label"), &format!("{place} label")), &key.label);
+            let at = at.join(&format!("keys.{i}.action"), &place);
             keys[i] = Key { label: key.label, action: self.action(&at, key.action) };
         }
+        let mut dial = |slot: &str, value| {
+            let path = format!("dials.{slot}");
+            self.action(&at.join(&path, &path), value)
+        };
         Group {
             name: raw.name,
             keys,
-            outer_cw: self.action(&format!("{at} dials.outer_cw"), raw.dials.outer_cw),
-            outer_ccw: self.action(&format!("{at} dials.outer_ccw"), raw.dials.outer_ccw),
-            inner_cw: self.action(&format!("{at} dials.inner_cw"), raw.dials.inner_cw),
-            inner_ccw: self.action(&format!("{at} dials.inner_ccw"), raw.dials.inner_ccw),
+            outer_cw: dial("outer_cw", raw.dials.outer_cw),
+            outer_ccw: dial("outer_ccw", raw.dials.outer_ccw),
+            inner_cw: dial("inner_cw", raw.dials.inner_cw),
+            inner_ccw: dial("inner_ccw", raw.dials.inner_ccw),
         }
     }
 
-    fn action(&mut self, at: &str, value: Option<Value>) -> Action {
+    fn action(&mut self, at: &At, value: Option<Value>) -> Action {
         let Some(value) = value else { return Action::None };
         parse_action(&value, self.group_count).unwrap_or_else(|e| {
             self.error(at, e);
@@ -513,7 +582,42 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.0.len(), 2);
-        assert!(e.0[1].contains("dials.outer_cw"));
+        assert!(e.0[1].to_string().contains("dials.outer_cw"));
+    }
+
+    #[test]
+    fn problems_have_paths() {
+        #[track_caller]
+        fn paths(text: &str) -> Vec<String> {
+            Config::parse(text).unwrap_err().0.into_iter().map(|p| p.path).collect()
+        }
+        let long = "x".repeat(29);
+        let text = format!(
+            "[device]\nsleep_minutes = 1\nrotation = 9\n[preset_buttons]\nprevious = 1\nnext = 1\n\
+             [[groups]]\nname = \"x\"\n[[groups]]\nname = \"\"\n\
+             keys = [{{}}, {{ label = \"{long}\", action = 1 }}, {}]\n\
+             [groups.dials]\nouter_cw = 1\nouter_ccw = 1\ninner_cw = 1\ninner_ccw = 1",
+            "{},".repeat(7)
+        );
+        assert_eq!(
+            paths(&text),
+            [
+                "device.sleep_minutes",
+                "device.rotation",
+                "preset_buttons.previous",
+                "preset_buttons.next",
+                "groups.1.name",
+                "groups.1.keys",
+                "groups.1.keys.1.label",
+                "groups.1.keys.1.action",
+                "groups.1.dials.outer_cw",
+                "groups.1.dials.outer_ccw",
+                "groups.1.dials.inner_cw",
+                "groups.1.dials.inner_ccw",
+            ]
+        );
+        assert_eq!(paths(""), ["groups"]);
+        assert_eq!(paths("[[groups]"), [""]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The event loop tying transport, engine, worker and control commands together.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{fmt, path::PathBuf, sync::Arc, time::Duration};
 
 use k40_proto::Event;
 use tokio::{
@@ -18,7 +18,35 @@ use crate::{
 /// Pause before looking for the device again, in case it keeps failing right after opening.
 const RECONNECT_PAUSE: Duration = Duration::from_millis(500);
 
-type Reply<T> = oneshot::Sender<Result<T, String>>;
+type Reply<T> = oneshot::Sender<Result<T, CommandError>>;
+
+/// Why a [`Command`] was not carried out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommandError {
+    InvalidConfig(ConfigError),
+    Failed(String),
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CommandError::InvalidConfig(e) => e.fmt(f),
+            CommandError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<ConfigError> for CommandError {
+    fn from(e: ConfigError) -> Self {
+        CommandError::InvalidConfig(e)
+    }
+}
+
+impl From<String> for CommandError {
+    fn from(e: String) -> Self {
+        CommandError::Failed(e)
+    }
+}
 
 /// Requests from D-Bus, signal handlers and the power manager.
 pub enum Command {
@@ -43,6 +71,7 @@ pub struct Daemon<S> {
     engine: Engine<S>,
     config_path: PathBuf,
     want: watch::Sender<Want>,
+    grab_input: watch::Sender<bool>,
     status: watch::Sender<Status>,
     raw: mpsc::Sender<Event>,
 }
@@ -71,16 +100,22 @@ impl<S: Sink> Daemon<S> {
             init: 0,
             refresh: 0,
             settings: engine.config().device,
-            grab_input: engine.config().bluetooth.grab_input,
             number: 1,
             group: Arc::new(engine.config().groups[0].clone()),
         };
+        let grab_input = watch::Sender::new(engine.config().bluetooth.grab_input);
         let (status, status_rx) = watch::channel(Status { config_error, ..Status::default() });
         let (raw, raw_rx) = mpsc::channel(256);
-        let daemon =
-            Daemon { engine, config_path, want: watch::Sender::new(want), status, raw };
+        let want = watch::Sender::new(want);
+        let daemon = Daemon { engine, config_path, want, grab_input, status, raw };
         daemon.publish_groups();
         (daemon, Outputs { status: status_rx, raw: raw_rx })
+    }
+
+    /// Whether the K40's own Bluetooth keyboard and mouse should be kept from other programs.
+    /// Separate from the connection, because they turn up before it is ready.
+    pub fn grab_input(&self) -> watch::Receiver<bool> {
+        self.grab_input.subscribe()
     }
 
     /// Run until [`Command::Shutdown`] or until all command senders are gone.
@@ -118,6 +153,8 @@ impl<S: Sink> Daemon<S> {
                             s.transport.clear();
                             s.firmware.clear();
                             s.battery = None;
+                            s.sleep_minutes = None;
+                            s.rotation = None;
                         });
                     }
                 },
@@ -153,7 +190,7 @@ impl<S: Sink> Daemon<S> {
                 let count = self.engine.config().groups.len();
                 let _ = reply.send(match target {
                     GroupTarget::Index(i) if i >= count => {
-                        Err(format!("no such group, the config has {count}"))
+                        Err(format!("no such group, the config has {count}").into())
                     }
                     _ => {
                         if self.engine.switch_group(target) {
@@ -164,9 +201,7 @@ impl<S: Sink> Daemon<S> {
                 });
             }
             Command::Reload(reply) => {
-                let result = config::read_or_create(&self.config_path)
-                    .map_err(|e| format!("cannot read {}: {e}", self.config_path.display()))
-                    .and_then(|text| Config::parse(&text).map_err(|e: ConfigError| e.to_string()));
+                let result = self.read_config().and_then(|text| Ok(Config::parse(&text)?));
                 let _ = reply.send(match result {
                     Ok(config) => {
                         self.apply(config);
@@ -174,13 +209,13 @@ impl<S: Sink> Daemon<S> {
                     }
                     Err(e) => {
                         log::error!("config not reloaded, keeping the current one:\n{e}");
-                        self.status.send_modify(|s| s.config_error.clone_from(&e));
+                        self.status.send_modify(|s| s.config_error = e.to_string());
                         Err(e)
                     }
                 });
             }
             Command::SetConfig(text, reply) => {
-                let result = Config::parse(&text).map_err(|e| e.to_string()).and_then(|config| {
+                let result = Config::parse(&text).map_err(CommandError::from).and_then(|config| {
                     config::write(&self.config_path, &text)
                         .map_err(|e| format!("cannot write {}: {e}", self.config_path.display()))?;
                     self.apply(config);
@@ -189,10 +224,7 @@ impl<S: Sink> Daemon<S> {
                 let _ = reply.send(result);
             }
             Command::GetConfig(reply) => {
-                let _ = reply.send(
-                    config::read_or_create(&self.config_path)
-                        .map_err(|e| format!("cannot read {}: {e}", self.config_path.display())),
-                );
+                let _ = reply.send(self.read_config());
             }
             Command::Suspend => self.release_all(),
             Command::Resume => {
@@ -204,9 +236,18 @@ impl<S: Sink> Daemon<S> {
         }
     }
 
+    fn read_config(&self) -> Result<String, CommandError> {
+        config::read_or_create(&self.config_path)
+            .map_err(|e| format!("cannot read {}: {e}", self.config_path.display()).into())
+    }
+
     fn apply(&mut self, config: Config) {
+        self.grab_input.send_replace(config.bluetooth.grab_input);
         self.engine.set_config(config);
-        self.status.send_modify(|s| s.config_error.clear());
+        self.status.send_modify(|s| {
+            s.config_error.clear();
+            s.config_changes += 1;
+        });
         self.want.send_modify(|w| w.init += 1);
         self.group_changed();
         log::info!("config applied");
@@ -219,7 +260,6 @@ impl<S: Sink> Daemon<S> {
         self.want.send_modify(|w| {
             w.refresh += 1;
             w.settings = config.device;
-            w.grab_input = config.bluetooth.grab_input;
             w.number = active as u8 + 1;
             w.group = Arc::new(config.groups[active].clone());
         });

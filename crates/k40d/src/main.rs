@@ -27,6 +27,7 @@ mod linux {
         config,
         daemon::{Command, Daemon},
         dbus::{self, LogindProxy},
+        grab,
         transport::PreferredConnector,
         uinput::UinputSink,
         usb::UsbConnector,
@@ -75,6 +76,7 @@ Set RUST_LOG=debug (or trace, for every device event) for more output.";
             }
         });
 
+        tokio::spawn(grab::run(daemon.grab_input()));
         let connector =
             PreferredConnector::new(Arc::new(UsbConnector::new()), Arc::new(BluezConnector));
         daemon.run(Arc::new(connector), commands_rx).await;

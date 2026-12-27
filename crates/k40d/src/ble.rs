@@ -27,9 +27,6 @@ pub trait Gatt: Send + Sync {
 
     /// Battery percentage from the standard battery service, `None` if there is none.
     async fn battery(&self) -> Option<u8>;
-
-    /// See [`Transport::grab_input`].
-    fn grab_input(&self, on: bool);
 }
 
 /// A value notified by the device.
@@ -150,10 +147,6 @@ impl<G: Gatt> Transport for BleTransport<G> {
             }
         }
     }
-
-    fn grab_input(&self, on: bool) {
-        self.gatt.grab_input(on);
-    }
 }
 
 fn disconnected() -> io::Error {
@@ -190,7 +183,6 @@ mod tests {
         async fn battery(&self) -> Option<u8> {
             self.battery
         }
-        fn grab_input(&self, _on: bool) {}
     }
 
     fn connect(battery: Option<u8>, replies: Vec<Vec<Notification>>) -> (Arc<Fake>, BleTransport<Arc<Fake>>) {

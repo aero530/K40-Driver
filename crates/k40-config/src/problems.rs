@@ -1,7 +1,7 @@
-//! Validation, and matching the daemon's messages to the fields they are about.
+//! Validation, and finding the fields that problems are about.
 //!
 //! The rules are the daemon's: its parser runs here on every edit, and again in the daemon
-//! when applying. Both report lines such as `group 1 ("General") key 3 label: ...`.
+//! when applying. Both say where a problem is with a [`k40d::config::Problem::path`].
 
 use k40d::config::Config;
 use serde::Serialize;
@@ -32,63 +32,60 @@ pub enum Field {
 pub fn validate(doc: &Document) -> Vec<Problem> {
     match Config::parse(&doc.to_toml()) {
         Ok(_) => Vec::new(),
-        Err(e) => e.0.iter().map(|line| locate(line, doc)).collect(),
+        Err(e) => e.0.iter().map(|p| locate(&p.path, &p.message, doc)).collect(),
     }
 }
 
-/// Problems from the text of a D-Bus error, for the document that was sent.
-pub fn from_daemon(message: &str, doc: &Document) -> Vec<Problem> {
-    message.lines().filter(|l| !l.trim().is_empty()).map(|l| locate(l, doc)).collect()
+/// Problems the daemon has with the document that was sent, as pairs of path and message.
+pub fn from_daemon(problems: &[(String, String)], doc: &Document) -> Vec<Problem> {
+    problems.iter().map(|(path, message)| locate(path, message, doc)).collect()
 }
 
-fn locate(line: &str, doc: &Document) -> Problem {
-    // Names may contain anything, even something that looks like a location, so compare with
-    // the locations that exist instead of parsing the line.
-    let found = locations(doc)
-        .into_iter()
-        .filter_map(|(at, group, field)| {
-            let text = line.strip_prefix(at.as_str())?.strip_prefix(": ")?;
-            Some((at.len(), Problem { text: text.into(), group, field }))
-        })
-        .max_by_key(|(len, _)| *len);
-    let Some((_, mut problem)) = found else {
-        return Problem { text: line.into(), group: None, field: Field::Unknown };
+fn locate(path: &str, message: &str, doc: &Document) -> Problem {
+    let Some((group, field)) = field(path, doc) else {
+        let text = if path.is_empty() { message.into() } else { format!("{path}: {message}") };
+        return Problem { text, group: None, field: Field::Unknown };
     };
-    if let Field::Action(id) = &problem.field {
-        let slot = Slot::from_id(id).expect("made from a slot");
-        if let Some(text) =
-            doc.action(problem.group.unwrap_or(0), slot).and_then(unfinished)
-        {
-            problem.text = text.into();
-        }
-    }
-    problem
+    let unfinished = match &field {
+        Field::Action(id) => Slot::from_id(id)
+            .and_then(|slot| doc.action(group.unwrap_or(0), slot))
+            .and_then(unfinished),
+        _ => None,
+    };
+    Problem { text: unfinished.unwrap_or(message).into(), group, field }
 }
 
-fn locations(doc: &Document) -> Vec<(String, Option<usize>, Field)> {
-    let mut all = vec![
-        ("device.sleep_minutes".into(), None, Field::Sleep),
-        ("device.rotation".into(), None, Field::Rotation),
-    ];
-    for slot in [Slot::Previous, Slot::Next] {
-        all.push((format!("preset_buttons.{}", slot.id()), None, Field::Action(slot.id())));
-    }
-    for (i, group) in doc.groups.iter().enumerate() {
-        let at = format!("group {} (\"{}\")", i + 1, group.name);
-        all.push((at.clone(), Some(i), Field::GroupName));
-        all.push((format!("{at} name"), Some(i), Field::GroupName));
-        for slot in Slot::all().filter(|s| !s.is_global()) {
-            let id = slot.id();
-            if let Slot::Key(k) = slot {
-                let at = format!("{at} key {}", k + 1);
-                all.push((format!("{at} label"), Some(i), Field::Label(id.clone())));
-                all.push((at, Some(i), Field::Action(id)));
-            } else {
-                all.push((format!("{at} dials.{id}"), Some(i), Field::Action(id)));
-            }
+/// The field at a [`k40d::config::Problem::path`], `None` if there is none for it.
+fn field(path: &str, doc: &Document) -> Option<(Option<usize>, Field)> {
+    let parts: Vec<&str> = path.split('.').collect();
+    let (group, rest) = match parts[..] {
+        ["device", "sleep_minutes"] => return Some((None, Field::Sleep)),
+        ["device", "rotation"] => return Some((None, Field::Rotation)),
+        ["preset_buttons", id] => {
+            let slot = Slot::from_id(id).filter(|s| s.is_global())?;
+            return Some((None, Field::Action(slot.id())));
         }
+        ["groups", group, ref rest @ ..] => (group.parse().ok()?, rest),
+        _ => return None,
+    };
+    if group >= doc.groups.len() {
+        return None;
     }
-    all
+    let key = |index: &str| {
+        let index = index.parse().ok()?;
+        Slot::all().find(|s| *s == Slot::Key(index)).map(Slot::id)
+    };
+    let field = match *rest {
+        ["name"] => Field::GroupName,
+        ["keys", index, "label"] => Field::Label(key(index)?),
+        ["keys", index, "action"] => Field::Action(key(index)?),
+        ["dials", id] => {
+            let dial = |s: &Slot| !s.is_global() && !matches!(s, Slot::Key(_));
+            Field::Action(Slot::from_id(id).filter(dial)?.id())
+        }
+        _ => return None,
+    };
+    Some((Some(group), field))
 }
 
 /// The daemon explains such actions in terms of the file format, which is no help here.
@@ -154,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn misleading_group_names() {
+    fn group_name_does_not_matter() {
         let mut d = doc("[[groups]]\nname = 'x\") key 1: hi'");
         d.groups[0].keys[4].action = Action::Key { combo: "bogus".into() };
         let problems = validate(&d);
@@ -180,11 +177,30 @@ mod tests {
     }
 
     #[test]
-    fn daemon_messages() {
+    fn daemon_problems() {
         let d = doc("[[groups]]\nname = \"a\"");
-        let found = from_daemon("group 1 (\"a\") key 1: no\ncannot write /x: denied", &d);
-        assert_eq!(found[0].field, action("key1"));
-        assert_eq!(found[1].field, Field::Unknown);
-        assert_eq!(found[1].text, "cannot write /x: denied");
+        let at = |path: &str| {
+            let found = from_daemon(&[(path.into(), "no".into())], &d);
+            let [p] = &found[..] else { panic!("{found:?}") };
+            (p.text.clone(), p.group, p.field.clone())
+        };
+        assert_eq!(at("groups.0.keys.0.action"), ("no".into(), Some(0), action("key1")));
+        assert_eq!(at("groups.0.dials.outer_cw"), ("no".into(), Some(0), action("outer_cw")));
+        assert_eq!(at("preset_buttons.next"), ("no".into(), None, action("next")));
+        assert_eq!(at(""), ("no".into(), None, Field::Unknown));
+        // Whatever else there may be is at least shown.
+        for path in [
+            "groups",
+            "groups.0",
+            "groups.0.keys",
+            "groups.1.name",
+            "groups.0.keys.8.label",
+            "groups.0.dials.next",
+            "groups.0.dials.key1",
+            "preset_buttons.key1",
+            "device.brightness",
+        ] {
+            assert_eq!(at(path), (format!("{path}: no"), None, Field::Unknown));
+        }
     }
 }
