@@ -12,6 +12,10 @@ SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="256c", ATTR{idPro
 SUBSYSTEM=="hidraw", ATTRS{bInterfaceNumber}=="00", ENV{K40_INTERFACE}="0"
 SUBSYSTEM=="hidraw", ENV{K40_INTERFACE}=="0", ATTRS{idVendor}=="256c", ATTRS{idProduct}=="2002", TAG+="uaccess"
 
+# The K40's own keyboard and mouse over Bluetooth, which k40d holds so that built-in
+# keystrokes do not reach applications. Everything else goes through BlueZ.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/bustype}=="0005", ATTRS{id/vendor}=="256c", ATTRS{id/product}=="8251", TAG+="uaccess"
+
 # Virtual keyboard and mouse. static_node applies the tag before the module is loaded.
 KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
 

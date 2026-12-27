@@ -10,14 +10,21 @@
 //! ```
 //!
 //! The worker owns all traffic to the device, so slow writes never delay key events.
-//! Everything except [`usb`] and [`uinput`] is free of hardware access and tested with fakes.
+//! Everything except [`usb`], [`bluez`], [`grab`] and [`uinput`] is free of hardware access and tested with fakes.
 
+pub mod ble;
+#[cfg(target_os = "linux")]
+pub mod bluez;
 pub mod config;
 pub mod daemon;
 pub mod dbus;
 pub mod engine;
+#[cfg(target_os = "linux")]
+pub mod grab;
 pub mod keys;
 pub mod transport;
+#[cfg(target_os = "linux")]
+mod udev;
 #[cfg(target_os = "linux")]
 pub mod uinput;
 #[cfg(target_os = "linux")]

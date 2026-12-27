@@ -1,14 +1,16 @@
 //! Abstraction over how the K40 is attached.
 //!
-//! Wired USB is implemented in the `usb` module. A Bluetooth transport would implement the
-//! same traits over BlueZ GATT: notifications on `FFE1` become [`Transport::next_event`],
-//! the 64-byte label packets go to `FFE2` unchanged, and [`Transport::query`] writes
-//! `CD <index> 00...` to `FFE2` and waits for the notification carrying that index.
+//! Wired USB is implemented in the `usb` module, Bluetooth in `ble` (protocol) and `bluez`
+//! (system interface). [`PreferredConnector`] runs both.
 
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use k40_proto::Event;
+use tokio::{sync::Notify, task::JoinHandle};
 
 /// An open connection to one device.
 ///
@@ -16,6 +18,9 @@ use k40_proto::Event;
 /// serialize their own outgoing traffic; callers do the pacing.
 #[async_trait]
 pub trait Transport: Send + Sync {
+    /// `usb` or `bluetooth`.
+    fn kind(&self) -> &'static str;
+
     /// Wait for the next input event. An error means the connection is gone.
     async fn next_event(&self) -> io::Result<Event>;
 
@@ -29,6 +34,10 @@ pub trait Transport: Send + Sync {
     /// (length, type 3, payload). Implementations must refuse indexes for which
     /// [`k40_proto::string_index::is_known`] is false.
     async fn query(&self, index: u8) -> io::Result<Vec<u8>>;
+
+    /// Hide the device's own keyboard and mouse from other programs, for transports where
+    /// they stay active next to the vendor reports. Ends with the connection.
+    fn grab_input(&self, _on: bool) {}
 }
 
 /// Finds devices and opens [`Transport`]s.
@@ -45,4 +54,90 @@ pub fn unknown_index(index: u8) -> io::Error {
         io::ErrorKind::InvalidInput,
         format!("refusing to read unsupported index {index}"),
     )
+}
+
+/// Uses whichever of two connectors finds the device first, and moves over to the preferred
+/// one when the device turns up there later.
+pub struct PreferredConnector {
+    preferred: Arc<dyn Connector>,
+    other: Arc<dyn Connector>,
+    /// A preferred connection that was opened while the other one was in use.
+    ready: Arc<Mutex<Option<Arc<dyn Transport>>>>,
+}
+
+impl PreferredConnector {
+    pub fn new(preferred: Arc<dyn Connector>, other: Arc<dyn Connector>) -> Self {
+        PreferredConnector { preferred, other, ready: Arc::default() }
+    }
+}
+
+#[async_trait]
+impl Connector for PreferredConnector {
+    async fn connect(&self) -> Arc<dyn Transport> {
+        if let Some(transport) = self.ready.lock().unwrap().take() {
+            return transport;
+        }
+        log::info!("looking for a K40 on USB and Bluetooth");
+        tokio::select! {
+            biased;
+            transport = self.preferred.connect() => transport,
+            inner = self.other.connect() => {
+                let replaced = Arc::new(Notify::new());
+                let watch = {
+                    let (preferred, ready) = (self.preferred.clone(), self.ready.clone());
+                    let replaced = replaced.clone();
+                    tokio::spawn(async move {
+                        let transport = preferred.connect().await;
+                        *ready.lock().unwrap() = Some(transport);
+                        replaced.notify_one();
+                    })
+                };
+                Arc::new(Replaceable { inner, replaced, _watch: AbortOnDrop(watch) })
+            }
+        }
+    }
+}
+
+/// A connection that ends once a preferred one is available.
+struct Replaceable {
+    inner: Arc<dyn Transport>,
+    replaced: Arc<Notify>,
+    _watch: AbortOnDrop,
+}
+
+#[async_trait]
+impl Transport for Replaceable {
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+    async fn next_event(&self) -> io::Result<Event> {
+        tokio::select! {
+            biased;
+            () = self.replaced.notified() => {
+                Err(io::Error::other("switching to a better connection"))
+            }
+            event = self.inner.next_event() => event,
+        }
+    }
+    async fn set_group_name(&self, group: u8, name: &str) -> io::Result<()> {
+        self.inner.set_group_name(group, name).await
+    }
+    async fn set_key_label(&self, group: u8, key: u8, label: &str) -> io::Result<()> {
+        self.inner.set_key_label(group, key, label).await
+    }
+    async fn query(&self, index: u8) -> io::Result<Vec<u8>> {
+        self.inner.query(index).await
+    }
+    fn grab_input(&self, on: bool) {
+        self.inner.grab_input(on);
+    }
+}
+
+/// A task that ends with its owner.
+pub(crate) struct AbortOnDrop(pub JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }

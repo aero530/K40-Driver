@@ -70,7 +70,7 @@ async fn daemon() -> Result<K40dProxy<'static>> {
 async fn status() -> Result<()> {
     let d = daemon().await?;
     if d.connected().await? {
-        println!("device:   connected");
+        println!("device:   connected ({})", d.transport().await?);
         println!("firmware: {}", d.firmware().await?);
         match d.battery().await? {
             -1 => println!("battery:  unknown"),
@@ -138,15 +138,27 @@ async fn monitor() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 async fn probe() -> Result<()> {
-    use k40_proto::{parse_string, parse_value, string_index as index};
     use k40d::{
-        transport::Transport,
+        bluez,
         usb::{find, UsbTransport},
     };
 
-    let paths = find().ok_or("no K40 found on USB")?;
-    println!("nodes:    {} {}", paths.usb.display(), paths.hidraw.display());
-    let device = UsbTransport::open(&paths)?;
+    if let Some(paths) = find() {
+        println!("device:   {} {} (USB)", paths.usb.display(), paths.hidraw.display());
+        return query_all(&UsbTransport::open(&paths)?).await;
+    }
+    let found = bluez::connect_now().await.map_err(|e| format!("cannot use Bluetooth: {e}"))?;
+    let (paths, device) = found.ok_or(
+        "no K40 found on USB or Bluetooth; over Bluetooth it has to be paired and awake",
+    )?;
+    println!("device:   {} (Bluetooth)", paths.device.as_str());
+    query_all(&device).await
+}
+
+#[cfg(target_os = "linux")]
+async fn query_all(device: &dyn k40d::transport::Transport) -> Result<()> {
+    use k40_proto::{parse_string, parse_value, string_index as index};
+
     let firmware = device.query(index::FIRMWARE).await?;
     println!("firmware: {}", parse_string(&firmware).unwrap_or_else(|| format!("{firmware:02x?}")));
     // Reading index 200 is left out on purpose: it would switch the device to vendor mode,

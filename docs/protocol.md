@@ -175,6 +175,7 @@ static-analysis sketch above where they differ.
 | 209 | `06 d1 63 64 00 00` | Battery; two bytes here (`63 64`) against one on USB. Prefer the standard Battery service |
 | 220 | `06 dc 0f 00 00 00` | Sleep minutes |
 | 222 | `06 de 01 00 00 00` | Rotation |
+| 202 | none | Answered on USB only; over Bluetooth the query is ignored |
 
 - Labels and group names: the same 64-byte `18 ...` packet as USB, written unchanged to
   `FFE2`. Confirmed on the screen.

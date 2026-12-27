@@ -35,6 +35,8 @@ pub struct Want {
     /// Bump to rewrite the group name and labels.
     pub refresh: u64,
     pub settings: DeviceSettings,
+    /// See [`Transport::grab_input`].
+    pub grab_input: bool,
     /// One-based group number.
     pub number: u8,
     pub group: Arc<Group>,
@@ -44,6 +46,8 @@ pub struct Want {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
     pub connected: bool,
+    /// [`Transport::kind`] of the connection, empty while disconnected.
+    pub transport: String,
     pub firmware: String,
     pub battery: Option<u8>,
     /// One-based.
@@ -59,6 +63,7 @@ pub async fn run(
     mut want: watch::Receiver<Want>,
     status: watch::Sender<Status>,
 ) {
+    let mut grab = None;
     let mut initialized = None;
     let mut refreshed = None;
     let mut failures = 0;
@@ -67,6 +72,10 @@ pub async fn run(
     let mut next_battery = Instant::now() + BATTERY_INTERVAL;
     loop {
         let w = want.borrow_and_update().clone();
+        // First, so that nothing pressed during setup gets through.
+        if grab.replace(w.grab_input) != Some(w.grab_input) {
+            transport.grab_input(w.grab_input);
+        }
         if initialized != Some(w.init) {
             if let Err(e) = enter_vendor_mode(&*transport, &status).await {
                 log::warn!("cannot switch the K40 to vendor mode, retrying in {backoff:?}: {e}");

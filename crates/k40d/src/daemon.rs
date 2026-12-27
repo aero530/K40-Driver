@@ -5,14 +5,13 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use k40_proto::Event;
 use tokio::{
     sync::{mpsc, oneshot, watch},
-    task::JoinHandle,
     time::{sleep, sleep_until, Instant},
 };
 
 use crate::{
     config::{self, Config, ConfigError, GroupTarget},
     engine::{Engine, Sink},
-    transport::{Connector, Transport},
+    transport::{AbortOnDrop, Connector, Transport},
     worker::{self, Status, Want},
 };
 
@@ -72,6 +71,7 @@ impl<S: Sink> Daemon<S> {
             init: 0,
             refresh: 0,
             settings: engine.config().device,
+            grab_input: engine.config().bluetooth.grab_input,
             number: 1,
             group: Arc::new(engine.config().groups[0].clone()),
         };
@@ -97,8 +97,12 @@ impl<S: Sink> Daemon<S> {
             tokio::select! {
                 Some(message) = device.recv() => match message {
                     FromDevice::Connected(transport) => {
-                        log::info!("K40 connected");
-                        self.status.send_modify(|s| s.connected = true);
+                        let kind = transport.kind();
+                        log::info!("K40 connected over {kind}");
+                        self.status.send_modify(|s| {
+                            s.connected = true;
+                            s.transport = kind.into();
+                        });
                         _worker = Some(AbortOnDrop(tokio::spawn(worker::run(
                             transport,
                             self.want.subscribe(),
@@ -111,6 +115,7 @@ impl<S: Sink> Daemon<S> {
                         self.release_all();
                         self.status.send_modify(|s| {
                             s.connected = false;
+                            s.transport.clear();
                             s.firmware.clear();
                             s.battery = None;
                         });
@@ -214,6 +219,7 @@ impl<S: Sink> Daemon<S> {
         self.want.send_modify(|w| {
             w.refresh += 1;
             w.settings = config.device;
+            w.grab_input = config.bluetooth.grab_input;
             w.number = active as u8 + 1;
             w.group = Arc::new(config.groups[active].clone());
         });
@@ -253,13 +259,5 @@ async fn pump(connector: Arc<dyn Connector>, to: mpsc::Sender<FromDevice>) {
         }
         drop(transport);
         sleep(RECONNECT_PAUSE).await;
-    }
-}
-
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }

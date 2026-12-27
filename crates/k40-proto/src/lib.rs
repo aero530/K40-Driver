@@ -4,6 +4,8 @@
 
 pub const VENDOR_ID: u16 = 0x256c;
 pub const PRODUCT_ID_USB: u16 = 0x2002;
+/// Product ID in the Bluetooth PnP information.
+pub const PRODUCT_ID_BLUETOOTH: u16 = 0x8251;
 
 /// Interface carrying the vendor reports.
 pub const VENDOR_INTERFACE: u8 = 0;
@@ -13,6 +15,8 @@ pub const REPORT_ID_INPUT: u8 = 0x08;
 pub const REPORT_ID_FEATURE: u8 = 0x18;
 /// Feature report length including the report ID.
 pub const FEATURE_LEN: usize = 64;
+
+pub mod ble;
 
 /// String descriptor indexes read with langid 0x0409.
 pub mod string_index {
@@ -89,6 +93,9 @@ pub enum ParseError {
     WrongReportId(u8),
     UnknownType(u8),
     BadField { offset: usize, value: u8 },
+    /// Not a Bluetooth input notification: wrong length or header.
+    BadFrame,
+    BadChecksum { expected: u8, found: u8 },
 }
 
 /// Parse an input report from the vendor interface, report ID included.
@@ -173,7 +180,7 @@ pub fn parse_string(descriptor: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn hex(s: &str) -> Vec<u8> {
+    pub(crate) fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())

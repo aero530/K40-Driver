@@ -23,9 +23,11 @@ mod linux {
 
     use futures_util::StreamExt;
     use k40d::{
+        bluez::BluezConnector,
         config,
         daemon::{Command, Daemon},
         dbus::{self, LogindProxy},
+        transport::PreferredConnector,
         uinput::UinputSink,
         usb::UsbConnector,
     };
@@ -73,7 +75,9 @@ Set RUST_LOG=debug (or trace, for every device event) for more output.";
             }
         });
 
-        daemon.run(Arc::new(UsbConnector::new()), commands_rx).await;
+        let connector =
+            PreferredConnector::new(Arc::new(UsbConnector::new()), Arc::new(BluezConnector));
+        daemon.run(Arc::new(connector), commands_rx).await;
         Ok(())
     }
 

@@ -13,7 +13,7 @@ use k40d::{
     config::{GroupTarget, DEFAULT_CONFIG},
     daemon::{Command, Daemon, Outputs},
     engine::{Output, Sink},
-    transport::{Connector, Transport},
+    transport::{Connector, PreferredConnector, Transport},
 };
 use tokio::{
     sync::{mpsc, oneshot, Mutex as AsyncMutex},
@@ -56,6 +56,7 @@ struct DeviceState {
 type Millis = u128;
 
 struct FakeDevice {
+    kind: &'static str,
     start: Instant,
     state: Arc<Mutex<DeviceState>>,
     events: AsyncMutex<mpsc::Receiver<Event>>,
@@ -77,6 +78,9 @@ impl FakeDevice {
 
 #[async_trait]
 impl Transport for FakeDevice {
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
     async fn next_event(&self) -> io::Result<Event> {
         self.events.lock().await.recv().await.ok_or(io::ErrorKind::NotConnected.into())
     }
@@ -139,6 +143,8 @@ struct Rig {
     start: Instant,
     state: Arc<Mutex<DeviceState>>,
     plug: mpsc::Sender<Arc<dyn Transport>>,
+    /// The connector that is not preferred.
+    plug_other: mpsc::Sender<Arc<dyn Transport>>,
     events: Option<mpsc::Sender<Event>>,
     commands: mpsc::Sender<Command>,
     outputs: Outputs,
@@ -162,13 +168,18 @@ impl Rig {
         let (daemon, outputs) = Daemon::new(path.clone(), config, recorder.clone());
         let (plug, connector) = mpsc::channel(4);
         let (commands, commands_rx) = mpsc::channel(4);
-        let connector = Arc::new(FakeConnector(AsyncMutex::new(connector)));
+        let (plug_other, other) = mpsc::channel(4);
+        let connector = Arc::new(PreferredConnector::new(
+            Arc::new(FakeConnector(AsyncMutex::new(connector))),
+            Arc::new(FakeConnector(AsyncMutex::new(other))),
+        ));
         tokio::spawn(daemon.run(connector, commands_rx));
         let state = DeviceState { sleep: 60, rotation: 1, ..Default::default() };
         Rig {
             start: Instant::now(),
             state: Arc::new(Mutex::new(state)),
             plug,
+            plug_other,
             events: None,
             commands,
             outputs,
@@ -178,14 +189,20 @@ impl Rig {
     }
 
     async fn connect(&mut self) {
-        let (tx, rx) = mpsc::channel(16);
+        let (tx, device) = self.device("usb");
         self.events = Some(tx);
+        assert!(self.plug.send(device).await.is_ok());
+    }
+
+    fn device(&self, kind: &'static str) -> (mpsc::Sender<Event>, Arc<dyn Transport>) {
+        let (tx, rx) = mpsc::channel(16);
         let device = FakeDevice {
+            kind,
             start: self.start,
             state: self.state.clone(),
             events: AsyncMutex::new(rx),
         };
-        assert!(self.plug.send(Arc::new(device)).await.is_ok());
+        (tx, Arc::new(device))
     }
 
     async fn buttons(&self, mask: u32) {
@@ -253,6 +270,7 @@ async fn start_enters_vendor_mode_then_writes_paced_labels() {
 
     let status = rig.outputs.status.borrow().clone();
     assert!(status.connected);
+    assert_eq!(status.transport, "usb");
     assert_eq!((status.firmware.as_str(), status.battery), ("FW", Some(80)));
     assert_eq!(status.group_names, ["One", "Two", "Three"]);
 }
@@ -420,4 +438,33 @@ async fn invalid_config_at_start_falls_back_to_defaults() {
     let status = rig.outputs.status.borrow().clone();
     assert!(!status.config_error.is_empty());
     assert_eq!(status.group_names, ["General", "Media", "Browser"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn usb_takes_over_from_bluetooth_and_back() {
+    let mut rig = Rig::new("switch", CONFIG);
+    let (bluetooth, device) = rig.device("bluetooth");
+    assert!(rig.plug_other.send(device).await.is_ok());
+    settle().await;
+    assert_eq!(rig.outputs.status.borrow().transport, "bluetooth");
+    assert!(kinds(&rig.take_sent()).ends_with(&full_refresh(1, "One", &["a1", "a2"])));
+    bluetooth.send(Event::Buttons(1)).await.unwrap();
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(rig.take_output(), [key(30, true)]);
+
+    rig.connect().await;
+    settle().await;
+    assert_eq!(rig.outputs.status.borrow().transport, "usb");
+    assert_eq!(rig.take_output(), [key(30, false)]);
+    assert!(kinds(&rig.take_sent()).ends_with(&full_refresh(1, "One", &["a1", "a2"])));
+    assert!(bluetooth.is_closed());
+
+    // Still paired, but used only once the cable is gone.
+    let (_bluetooth, device) = rig.device("bluetooth");
+    assert!(rig.plug_other.send(device).await.is_ok());
+    settle().await;
+    assert_eq!(rig.outputs.status.borrow().transport, "usb");
+    rig.events = None;
+    settle().await;
+    assert_eq!(rig.outputs.status.borrow().transport, "bluetooth");
 }

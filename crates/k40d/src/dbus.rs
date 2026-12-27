@@ -4,6 +4,7 @@
 //!
 //! Properties (all read-only, with change notifications):
 //! - `Connected` (b)
+//! - `Transport` (s): "usb", "bluetooth", or empty while disconnected
 //! - `Firmware` (s): empty while disconnected
 //! - `Battery` (i): percent, -1 if unknown
 //! - `ActiveGroup` (u): one-based
@@ -59,6 +60,11 @@ impl Service {
     #[zbus(property)]
     fn connected(&self) -> bool {
         self.status.borrow().connected
+    }
+
+    #[zbus(property)]
+    fn transport(&self) -> String {
+        self.status.borrow().transport.clone()
     }
 
     #[zbus(property)]
@@ -130,6 +136,8 @@ impl Service {
 pub trait K40d {
     #[zbus(property)]
     fn connected(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn transport(&self) -> zbus::Result<String>;
     #[zbus(property)]
     fn firmware(&self) -> zbus::Result<String>;
     #[zbus(property)]
@@ -214,6 +222,9 @@ async fn forward(connection: &Connection, mut outputs: Outputs) -> zbus::Result<
                 let service = interface.get().await;
                 if new.connected != last.connected {
                     service.connected_changed(emitter).await?;
+                }
+                if new.transport != last.transport {
+                    service.transport_changed(emitter).await?;
                 }
                 if new.firmware != last.firmware {
                     service.firmware_changed(emitter).await?;

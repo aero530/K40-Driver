@@ -20,6 +20,11 @@
 # sleep_minutes = 30   # 15, 30 or 60
 # rotation = 1         # 1 to 4
 
+[bluetooth]
+# Over Bluetooth the K40 is also an ordinary keyboard and mouse. While k40d is connected it
+# hides those from other programs, so only the bindings below take effect.
+# grab_input = true
+
 [preset_buttons]
 previous = { group = "previous" }
 next = { group = "next" }

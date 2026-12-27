@@ -22,6 +22,7 @@ const MAX_DELAY_MS: i64 = 10_000;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub device: DeviceSettings,
+    pub bluetooth: BluetoothSettings,
     pub preset_previous: Action,
     pub preset_next: Action,
     /// One to six groups.
@@ -33,6 +34,19 @@ pub struct Config {
 pub struct DeviceSettings {
     pub sleep_minutes: Option<u8>,
     pub rotation: Option<u8>,
+}
+
+/// How the host treats a K40 connected over Bluetooth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BluetoothSettings {
+    /// Keep other programs from seeing the K40's own Bluetooth keyboard and mouse.
+    pub grab_input: bool,
+}
+
+impl Default for BluetoothSettings {
+    fn default() -> Self {
+        BluetoothSettings { grab_input: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +121,8 @@ struct RawConfig {
     #[serde(default)]
     device: RawDevice,
     #[serde(default)]
+    bluetooth: RawBluetooth,
+    #[serde(default)]
     preset_buttons: RawPresetButtons,
     #[serde(default)]
     groups: Vec<RawGroup>,
@@ -117,6 +133,12 @@ struct RawConfig {
 struct RawDevice {
     sleep_minutes: Option<i64>,
     rotation: Option<i64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawBluetooth {
+    grab_input: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -170,6 +192,10 @@ impl Config {
             sleep_minutes: check.one_of("device.sleep_minutes", raw.device.sleep_minutes, &[15, 30, 60]),
             rotation: check.one_of("device.rotation", raw.device.rotation, &[1, 2, 3, 4]),
         };
+        let defaults = BluetoothSettings::default();
+        let bluetooth = BluetoothSettings {
+            grab_input: raw.bluetooth.grab_input.unwrap_or(defaults.grab_input),
+        };
         let mut preset = |name: &str, value: Option<Value>, default| match value {
             Some(v) => check.action(&format!("preset_buttons.{name}"), Some(v)),
             None => Action::Group(default),
@@ -180,7 +206,7 @@ impl Config {
             raw.groups.into_iter().enumerate().map(|(i, g)| check.group(i + 1, g)).collect();
 
         if check.errors.is_empty() {
-            Ok(Config { device, preset_previous, preset_next, groups })
+            Ok(Config { device, bluetooth, preset_previous, preset_next, groups })
         } else {
             Err(ConfigError(check.errors))
         }
@@ -415,6 +441,7 @@ mod tests {
         let c = Config::parse(DEFAULT_CONFIG).unwrap();
         assert_eq!(c.groups.len(), 3);
         assert_eq!(c.device, DeviceSettings::default());
+        assert_eq!(c.bluetooth, BluetoothSettings::default());
         assert_eq!(c.groups[0].keys[1].action, Action::Hold(vec![29, 42, 44]));
         assert!(c.groups.iter().all(|g| g.keys.iter().all(|k| k.action != Action::None)));
     }
@@ -490,8 +517,17 @@ mod tests {
     }
 
     #[test]
+    fn bluetooth_grab_can_be_turned_off() {
+        let g = "[[groups]]\nname = \"x\"\n";
+        let c = Config::parse(&format!("[bluetooth]\ngrab_input = false\n{g}")).unwrap();
+        assert!(!c.bluetooth.grab_input);
+        assert_error(&format!("[bluetooth]\ngrab = false\n{g}"), "grab");
+    }
+
+    #[test]
     fn omitted_parts_have_defaults() {
         let c = Config::parse("[[groups]]\nname = \"x\"").unwrap();
+        assert!(c.bluetooth.grab_input);
         assert_eq!(c.preset_previous, Action::Group(GroupTarget::Previous));
         assert_eq!(c.preset_next, Action::Group(GroupTarget::Next));
         assert_eq!(c.groups[0].keys, <[Key; KEY_COUNT]>::default());
