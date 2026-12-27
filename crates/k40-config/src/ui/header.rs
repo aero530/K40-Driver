@@ -1,6 +1,6 @@
 //! Device state in one line, with messages about the driver below it.
 
-use eframe::egui::{vec2, Color32, Frame, Response, Sense, Sides, Stroke, Ui};
+use eframe::egui::{vec2, Align, Color32, Frame, Layout, Response, Sense, Sides, Stroke, Ui};
 use serde_json::Value;
 
 use super::{text, Store, BLUE, GREEN, ORANGE, RED};
@@ -32,13 +32,16 @@ fn status(ui: &mut Ui, v: &Value) {
         };
         dot(ui, 10.0, color);
         ui.strong(device);
-        if !connected {
-            return;
+        if connected {
+            let battery = v["battery"].as_i64().map_or("unknown".into(), |n| format!("{n}%"));
+            fact(ui, "Battery", &battery);
+            fact(ui, "Active group", text(&v["activeGroupName"]));
+            fact(ui, "Firmware", text(&v["firmware"]));
         }
-        let battery = v["battery"].as_i64().map_or("unknown".into(), |n| format!("{n}%"));
-        fact(ui, "Battery", &battery);
-        fact(ui, "Active group", text(&v["activeGroupName"]));
-        fact(ui, "Firmware", text(&v["firmware"]));
+        // Of this program, to tell apart from the device's firmware.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION")));
+        });
     });
 }
 

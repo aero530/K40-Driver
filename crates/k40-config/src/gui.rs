@@ -28,6 +28,8 @@ Usage: k40-config [options]
 
 Configuration of the Huion Keydial Remote K40. Needs the k40d daemon.
 
+  --version            print the version and quit
+
 For testing:
   --send JSON          carry out a command once the config is loaded; repeatable
   --screenshot FILE    save a picture of the window as PNG, then quit";
@@ -54,6 +56,10 @@ pub fn main() -> ExitCode {
         let value = match arg.as_str() {
             "--help" | "-h" => {
                 println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "--version" | "-V" => {
+                println!("k40-config {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
             "--send" | "--screenshot" => args.next(),
