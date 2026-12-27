@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, clippy, test (Fedora 45)
+    runs-on: ubuntu-latest
+    container: fedora:45
+    env:
+      # ld.bfd fails to link the Qt application.
+      RUSTFLAGS: -Clinker=clang -Clink-arg=-fuse-ld=lld
+    steps:
+      - name: Install packages
+        run: >
+          dnf -y install git-core rust cargo clippy gcc gcc-c++ clang lld cmake pkgconf
+          systemd-devel dbus-devel qt6-qtbase-devel qt6-qtdeclarative-devel
+          desktop-file-utils appstream
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --locked --workspace
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Test k40-config without Qt
+        run: cargo test --locked -p k40-config --no-default-features
+      - name: Validate desktop and AppStream files
+        run: |
+          desktop-file-validate data/org.k40.K40Config.desktop
+          appstreamcli validate --no-net data/org.k40.K40Config.metainfo.xml
+
+  rpmlint:
+    name: rpmlint spec (Fedora 45)
+    runs-on: ubuntu-latest
+    container: fedora:45
+    steps:
+      - name: Install packages
+        run: dnf -y install git-core rpmlint systemd-rpm-macros
+      - uses: actions/checkout@v4
+      - name: rpmlint
+        run: rpmlint packaging/k40-driver.spec

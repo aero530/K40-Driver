@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.k40.K40Config</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+
+  <name>K40 Configuration</name>
+  <summary>Set up the keys and dials of the Huion Keydial Remote K40</summary>
+  <developer id="org.k40">
+    <name>K40-Driver contributors</name>
+  </developer>
+
+  <description>
+    <p>
+      Assign key combinations, macros, mouse buttons, scrolling and media keys to
+      the keys and dials of the Huion Keydial Remote K40, and choose the labels
+      shown on its screen. The remote can be connected with a USB cable or over
+      Bluetooth.
+    </p>
+    <p>
+      This is an independent project, not affiliated with Huion.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">org.k40.K40Config.desktop</launchable>
+  <url type="homepage">https://github.com/aero530/K40-Driver</url>
+  <url type="bugtracker">https://github.com/aero530/K40-Driver/issues</url>
+
+  <provides>
+    <binary>k40-config</binary>
+    <modalias>usb:v256Cp2002d*</modalias>
+  </provides>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-27"/>
+  </releases>
+</component>

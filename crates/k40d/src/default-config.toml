@@ -1,0 +1,84 @@
+# Huion K40 bindings, read by k40d. Apply changes with: k40ctl reload
+#
+# Up to 6 [[groups]]. Each has a name, up to 8 keys and 4 dial actions. Keys are numbered
+# 1, 3, 5, 7 down the left side of the screen and 2, 4, 6, 8 down the right side.
+# Names and labels can be up to 28 characters; the screen may show less.
+#
+# Actions:
+#   { key = "ctrl+shift+z" }               held for as long as the key is held
+#   { macro = ["ctrl+k", 50, "ctrl+s"] }   taps in order; numbers are delays in ms
+#   { mouse = "left" }                     left, right, middle, side, extra, back, forward
+#   { scroll = "up", amount = 3 }          up, down, left, right; amount defaults to 1
+#   { media = "play-pause" }               also next-track, volume-up, mute, ...
+#   { group = "next" }                     next, previous, or a group number
+#   "none"
+# Key names are positions on a US keyboard: letters, digits, f1-f24, enter, esc, tab, space,
+# up, pageup, minus, equal, comma, kp0-kp9, ... Use "equal" for the +/= key.
+
+[device]
+# Leave these out to keep whatever the device is set to.
+# sleep_minutes = 30   # 15, 30 or 60
+# rotation = 1         # 1 to 4
+
+[bluetooth]
+# Over Bluetooth the K40 is also an ordinary keyboard and mouse. While k40d runs it hides
+# those from other programs, so only the bindings below take effect.
+# grab_input = true
+
+[preset_buttons]
+previous = { group = "previous" }
+next = { group = "next" }
+
+[[groups]]
+name = "General"
+keys = [
+    { label = "Undo", action = { key = "ctrl+z" } },
+    { label = "Redo", action = { key = "ctrl+shift+z" } },
+    { label = "Copy", action = { key = "ctrl+c" } },
+    { label = "Paste", action = { key = "ctrl+v" } },
+    { label = "Cut", action = { key = "ctrl+x" } },
+    { label = "Save", action = { key = "ctrl+s" } },
+    { label = "Shift", action = { key = "shift" } },
+    { label = "Ctrl", action = { key = "ctrl" } },
+]
+[groups.dials]
+outer_cw = { scroll = "down" }
+outer_ccw = { scroll = "up" }
+inner_cw = { key = "ctrl+equal" }
+inner_ccw = { key = "ctrl+minus" }
+
+[[groups]]
+name = "Media"
+keys = [
+    { label = "Previous", action = { media = "previous-track" } },
+    { label = "Next", action = { media = "next-track" } },
+    { label = "Play/Pause", action = { media = "play-pause" } },
+    { label = "Stop", action = { media = "stop" } },
+    { label = "Mute", action = { media = "mute" } },
+    { label = "Mic mute", action = { media = "mic-mute" } },
+    { label = "Back 5s", action = { key = "left" } },
+    { label = "Forward 5s", action = { key = "right" } },
+]
+[groups.dials]
+outer_cw = { media = "volume-up" }
+outer_ccw = { media = "volume-down" }
+inner_cw = { key = "right" }
+inner_ccw = { key = "left" }
+
+[[groups]]
+name = "Browser"
+keys = [
+    { label = "Back", action = { key = "alt+left" } },
+    { label = "Forward", action = { key = "alt+right" } },
+    { label = "New tab", action = { key = "ctrl+t" } },
+    { label = "Close tab", action = { key = "ctrl+w" } },
+    { label = "Reopen tab", action = { key = "ctrl+shift+t" } },
+    { label = "Reload", action = { key = "f5" } },
+    { label = "Find", action = { key = "ctrl+f" } },
+    { label = "Full screen", action = { key = "f11" } },
+]
+[groups.dials]
+outer_cw = { scroll = "down", amount = 2 }
+outer_ccw = { scroll = "up", amount = 2 }
+inner_cw = { key = "ctrl+tab" }
+inner_ccw = { key = "ctrl+shift+tab" }

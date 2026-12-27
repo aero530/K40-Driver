@@ -4,6 +4,8 @@
 
 pub const VENDOR_ID: u16 = 0x256c;
 pub const PRODUCT_ID_USB: u16 = 0x2002;
+/// Product ID in the Bluetooth PnP information.
+pub const PRODUCT_ID_BLUETOOTH: u16 = 0x8251;
 
 /// Interface carrying the vendor reports.
 pub const VENDOR_INTERFACE: u8 = 0;
@@ -13,6 +15,8 @@ pub const REPORT_ID_INPUT: u8 = 0x08;
 pub const REPORT_ID_FEATURE: u8 = 0x18;
 /// Feature report length including the report ID.
 pub const FEATURE_LEN: usize = 64;
+
+pub mod ble;
 
 /// String descriptor indexes read with langid 0x0409.
 pub mod string_index {
@@ -79,8 +83,9 @@ pub enum Event {
     /// Full button state; zero means all released. Bits 0-7 are keys 1-8 (odd keys in the
     /// left column, even in the right), bit 12 is preset-previous, bit 13 preset-next.
     Buttons(u32),
-    /// One detent of rotation.
-    Dial { dial: Dial, direction: Direction },
+    /// Rotation by `steps` detents, at least 1. USB sends one report per detent; a Bluetooth
+    /// report can stand for several.
+    Dial { dial: Dial, direction: Direction, steps: u16 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +94,9 @@ pub enum ParseError {
     WrongReportId(u8),
     UnknownType(u8),
     BadField { offset: usize, value: u8 },
+    /// Not a Bluetooth input notification: wrong length or header.
+    BadFrame,
+    BadChecksum { expected: u8, found: u8 },
 }
 
 /// Parse an input report from the vendor interface, report ID included.
@@ -114,7 +122,12 @@ pub fn parse_input(report: &[u8]) -> Result<Event, ParseError> {
                 2 => Direction::CounterClockwise,
                 v => return Err(ParseError::BadField { offset: 5, value: v }),
             };
-            Ok(Event::Dial { dial, direction })
+            // Signed, with the same meaning as the direction. Only filled in over Bluetooth.
+            let delta = match report.get(6..8) {
+                Some(&[low, high]) => i16::from_le_bytes([low, high]),
+                _ => 0,
+            };
+            Ok(Event::Dial { dial, direction, steps: delta.unsigned_abs().max(1) })
         }
         t => Err(ParseError::UnknownType(t)),
     }
@@ -173,7 +186,7 @@ pub fn parse_string(descriptor: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn hex(s: &str) -> Vec<u8> {
+    pub(crate) fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
@@ -193,11 +206,20 @@ mod tests {
     fn dials() {
         assert_eq!(
             parse_input(&hex("08f101020001000000000000")),
-            Ok(Event::Dial { dial: Dial::OuterRing, direction: Direction::Clockwise })
+            Ok(Event::Dial { dial: Dial::OuterRing, direction: Direction::Clockwise, steps: 1 })
         );
         assert_eq!(
             parse_input(&hex("08f101010002000000000000")),
-            Ok(Event::Dial { dial: Dial::Inner, direction: Direction::CounterClockwise })
+            Ok(Event::Dial {
+                dial: Dial::Inner,
+                direction: Direction::CounterClockwise,
+                steps: 1
+            })
+        );
+        // Shorter than any report seen, but it has all that is needed.
+        assert_eq!(
+            parse_input(&hex("08f10101000100")),
+            Ok(Event::Dial { dial: Dial::Inner, direction: Direction::Clockwise, steps: 1 })
         );
     }
 

@@ -1,0 +1,26 @@
+[Unit]
+Description=Huion Keydial Remote K40 driver
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.k40.K40d
+# Found in /usr/local/bin or /usr/bin.
+ExecStart=k40d
+ExecReload=kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# Trying again does not help if k40d is already running (69) or has no access to /dev/uinput (77).
+RestartPreventExitStatus=69 77
+
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+# D-Bus, and device events from udev.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=graphical-session.target
